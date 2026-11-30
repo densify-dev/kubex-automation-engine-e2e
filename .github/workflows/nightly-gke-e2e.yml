@@ -9,7 +9,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  HELM_RELEASE: kubex-automation-engine
+  # The GKE cluster runs the automation-stack chart, whose Helm release is named "kubex".
+  HELM_RELEASE: kubex
   HELM_NAMESPACE: kubex
 
 jobs:
