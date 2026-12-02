@@ -1,0 +1,79 @@
+# Requires KAI in HamiCore mode, HAMi-core, Kubex's additional pod webhook,
+# and the built-in kubex-unlimited-gpu-queue. See the GPU sharing guide.
+# Supply a Kubex recommendation with gpu.recommendedGpuRequest for container app.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: proactive-gpu-kai
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: AutomationStrategy
+metadata:
+  name: proactive-gpu-kai
+  namespace: proactive-gpu-kai
+spec:
+  enablement:
+    overrideScheduler: kai
+    gpu:
+      requests:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+  kai:
+    gpuSharingMode: HamiCore
+    # Keep any existing kai.scheduler/queue label on selected workloads.
+    setQueueWhenSpecified: false
+  inPlaceResize:
+    enabled: false
+  podEviction:
+    enabled: true
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: ProactivePolicy
+metadata:
+  name: proactive-gpu-kai
+  namespace: proactive-gpu-kai
+spec:
+  scope:
+    labelSelector:
+      matchLabels:
+        app: proactive-gpu-kai-demo
+    workloadTypes:
+      - Deployment
+  automationStrategyRef:
+    name: proactive-gpu-kai
+---
+# Native NVIDIA workload, converted to KAI when a GPU recommendation is applied.
+# To target an existing KAI workload instead, adjust the policy selector above.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proactive-gpu-kai-demo
+  namespace: proactive-gpu-kai
+  labels:
+    app: proactive-gpu-kai-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: proactive-gpu-kai-demo
+  template:
+    metadata:
+      labels:
+        app: proactive-gpu-kai-demo
+    spec:
+      containers:
+        - name: app
+          image: nvidia/cuda:13.0.2-base-ubi8
+          command: ["sleep", "infinity"]
+          resources:
+            requests:
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1

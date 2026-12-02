@@ -10,11 +10,13 @@ metadata:
   name: gpu-vanilla-strategy
   namespace: gpu-vanilla
 spec:
-  experimental:
-    gpuKaiContract: v1alpha1-2026-07
   enablement:
     gpu:
       requests:
+        downsize: true
+        upsize: true
+        setFromUnspecified: false
+      limits:
         downsize: true
         upsize: true
         setFromUnspecified: false
@@ -35,10 +37,12 @@ spec:
         requests:
           cpu: 200m
           memory: 256Mi
-          gpu: "0.7"
+          gpu: "1.2"
         limits:
           cpu: 600m
           memory: 1Gi
+          # Equal logical targets are required before rounding both up to 2.
+          gpu: "1.2"
   automationStrategyRef:
     name: gpu-vanilla-strategy
 ---

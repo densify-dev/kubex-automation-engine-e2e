@@ -132,7 +132,7 @@
       "HpaMetricName": "",
       "AnalyzedOn": "2026-01-29T19:36:50Z",
       "gpu": {
-        "gpuOverallOptimal": "0.25"
+        "recommendedGpuRequest": "0.25"
       }
     },
     {

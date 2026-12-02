@@ -23,6 +23,8 @@ spec:
       {{- include "kubex-automation-engine.selectorLabels" . | nindent 6 }}
   endpoints:
     - port: metrics
+      # Preserve the workload namespace and pod labels on kubex_pod_owner.
+      honorLabels: true
       path: {{ .Values.metrics.serviceMonitor.path }}
       scheme: {{ .Values.metrics.serviceMonitor.scheme }}
       # tlsConfig:

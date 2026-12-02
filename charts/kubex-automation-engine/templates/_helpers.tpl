@@ -130,6 +130,9 @@ Controller manager container args
 - --webhook-port={{ .Values.webhook.port }}
 {{- if .Values.metrics.enabled }}
 - --metrics-bind-address={{ .Values.controllerManager.metricsBindAddress }}
+{{- if not .Values.metrics.podOwnerEnabled }}
+- --metrics-pod-owner=false
+{{- end }}
 {{- include "kubex-automation-engine.metricsSecureArg" . }}
 {{- end }}
 - --pod-admission-webhook-kube-api-qps={{ .Values.controllerManager.podAdmissionWebhookKubeAPIQPS }}

@@ -10,8 +10,6 @@ metadata:
   name: gpu-vanilla-2kai-strategy
   namespace: gpu-vanilla-2kai
 spec:
-  experimental:
-    gpuKaiContract: v1alpha1-2026-07
   enablement:
     overrideScheduler: "kai"
     gpu:
@@ -19,6 +17,12 @@ spec:
         downsize: true
         upsize: true
         setFromUnspecified: false
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: false
+  kai:
+    gpuSharingMode: HamiCore
 ---
 apiVersion: rightsizing.kubex.ai/v1alpha1
 kind: StaticPolicy
@@ -36,10 +40,12 @@ spec:
         requests:
           cpu: 200m
           memory: 256Mi
+          # HAMi-core requires an explicit equal request/limit pair.
           gpu: "0.7"
         limits:
           cpu: 600m
           memory: 1Gi
+          gpu: "0.7"
   automationStrategyRef:
     name: gpu-vanilla-2kai-strategy
 ---

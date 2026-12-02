@@ -1,0 +1,118 @@
+# Runs real CUDA matrix multiplications continuously. Delete after testing.
+# Apply only after satisfying the NvFractions prerequisites and readiness checks
+# in charts/kubex-automation-engine/docs/GPU-Sharing-with-KAI.md,
+# which pins the KAI installation to v0.19.1.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpu-nvfractions-compute
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: AutomationStrategy
+metadata:
+  name: gpu-nvfractions-compute
+  namespace: gpu-nvfractions-compute
+spec:
+  enablement:
+    overrideScheduler: kai
+    gpu:
+      requests:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+  kai:
+    gpuSharingMode: NvFractions
+    gpuComputeMode: sm-sharing
+  inPlaceResize:
+    enabled: false
+  podEviction:
+    enabled: true
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: StaticPolicy
+metadata:
+  name: gpu-nvfractions-compute
+  namespace: gpu-nvfractions-compute
+spec:
+  scope:
+    labelSelector:
+      matchLabels:
+        app: gpu-nvfractions-compute-demo
+    workloadTypes:
+      - Deployment
+  resources:
+    containers:
+      app:
+        requests:
+          gpu: "0.5"
+        limits:
+          # Keep both targets explicit, even when changing only one member.
+          # Set both to 0.5 for a fixed allocation without burst capacity.
+          gpu: "0.8"
+  automationStrategyRef:
+    name: gpu-nvfractions-compute
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-nvfractions-compute-demo
+  namespace: gpu-nvfractions-compute
+  labels:
+    app: gpu-nvfractions-compute-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-nvfractions-compute-demo
+  template:
+    metadata:
+      labels:
+        app: gpu-nvfractions-compute-demo
+    spec:
+      containers:
+        - name: app
+          image: pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
+          command: ["python", "-u", "-c"]
+          args:
+            - |
+              import time
+              import torch
+
+              if not torch.cuda.is_available():
+                  raise RuntimeError("CUDA is required; this example does not run on CPU")
+
+              print(f"GPU: {torch.cuda.get_device_name(0)}", flush=True)
+              size = 4096
+              a = torch.ones((size, size), device="cuda")
+              b = torch.ones_like(a)
+              c = torch.empty_like(a)
+              torch.mm(a, b, out=c)
+              torch.testing.assert_close(c, torch.full_like(c, size))
+              torch.cuda.synchronize()
+              print("CUDA matrix multiplication self-check passed", flush=True)
+
+              # ponytail: bounded working set exercises compute, not memory burst enforcement.
+              while True:
+                  started = time.perf_counter()
+                  for _ in range(100):
+                      torch.mm(a, b, out=c)
+                  torch.cuda.synchronize()
+                  elapsed = time.perf_counter() - started
+                  print(
+                      f"100 CUDA matmuls, {size}x{size}: {elapsed:.2f}s, "
+                      f"{2 * size**3 * 100 / elapsed / 1e12:.2f} TFLOP/s, "
+                      f"{torch.cuda.memory_allocated() / 1024**2:.0f} MiB tensor memory",
+                      flush=True,
+                  )
+                  time.sleep(1)
+          resources:
+            requests:
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1

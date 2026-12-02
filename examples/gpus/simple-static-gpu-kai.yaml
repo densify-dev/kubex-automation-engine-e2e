@@ -10,8 +10,6 @@ metadata:
   name: gpu-kai-strategy
   namespace: gpu-kai
 spec:
-  experimental:
-    gpuKaiContract: v1alpha1-2026-07
   enablement:
     overrideScheduler: "kai"
     gpu:
@@ -19,7 +17,12 @@ spec:
         downsize: true
         upsize: true
         setFromUnspecified: false
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: false
   kai:
+    gpuSharingMode: HamiCore
     setQueueWhenSpecified: false
 ---
 apiVersion: rightsizing.kubex.ai/v1alpha1
@@ -38,10 +41,12 @@ spec:
         requests:
           cpu: 200m
           memory: 256Mi
-          gpu: "0.7"
+          gpu: "0.8"
         limits:
           cpu: 600m
           memory: 1Gi
+          # HAMi-core requires equal explicit targets.
+          gpu: "0.8"
   automationStrategyRef:
     name: gpu-kai-strategy
 ---
@@ -51,8 +56,6 @@ metadata:
   name: gpu-kai-reactive-policy
   namespace: gpu-kai
 spec:
-  experimental:
-    gpuKaiContract: v1alpha1-2026-07
   scope:
     labelSelector:
       matchLabels:
@@ -102,6 +105,7 @@ spec:
         kai.scheduler/queue: "my-queue"
       annotations:
         gpu-fraction: "0.25"
+        gpu-fraction.limit: "0.25"
         mock.kubex.ai/gpu-uuid: "GPU-mock-001"
         mock.kubex.ai/kubex_gpu_container_sm_utilization_percent: "72.5"
         mock.kubex.ai/kubex_gpu_container_memory_footprint_percent: "48"

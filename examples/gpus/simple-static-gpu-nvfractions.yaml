@@ -1,0 +1,85 @@
+# Apply only after satisfying the NvFractions prerequisites and readiness checks
+# in charts/kubex-automation-engine/docs/GPU-Sharing-with-KAI.md,
+# which pins the KAI installation to v0.19.1.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpu-nvfractions
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: AutomationStrategy
+metadata:
+  name: gpu-nvfractions
+  namespace: gpu-nvfractions
+spec:
+  enablement:
+    overrideScheduler: kai
+    gpu:
+      requests:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+  kai:
+    gpuSharingMode: NvFractions
+    gpuComputeMode: sm-sharing
+  inPlaceResize:
+    enabled: false
+  podEviction:
+    enabled: true
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: StaticPolicy
+metadata:
+  name: gpu-nvfractions
+  namespace: gpu-nvfractions
+spec:
+  scope:
+    labelSelector:
+      matchLabels:
+        app: gpu-nvfractions-demo
+    workloadTypes:
+      - Deployment
+  resources:
+    containers:
+      app:
+        requests:
+          gpu: "0.5"
+        limits:
+          # Keep both targets explicit, even when changing only one member.
+          # Set both to 0.5 for a fixed allocation without burst capacity.
+          gpu: "0.8"
+  automationStrategyRef:
+    name: gpu-nvfractions
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-nvfractions-demo
+  namespace: gpu-nvfractions
+  labels:
+    app: gpu-nvfractions-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-nvfractions-demo
+  template:
+    metadata:
+      labels:
+        app: gpu-nvfractions-demo
+    spec:
+      containers:
+        - name: app
+          image: nvidia/cuda:13.0.2-base-ubi8
+          command: ["sleep", "infinity"]
+          resources:
+            requests:
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1

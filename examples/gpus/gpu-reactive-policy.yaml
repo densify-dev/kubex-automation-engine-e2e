@@ -4,12 +4,15 @@ metadata:
   name: gpu-reactive-strategy
   namespace: default
 spec:
-  experimental:
-    gpuKaiContract: v1alpha1-2026-07
   enablement:
     overrideScheduler: none
     gpu:
       requests:
+        upsize: true
+        downsize: true
+        setFromUnspecified: false
+      # Reactive output is an equal explicit pair; enable both changing members.
+      limits:
         upsize: true
         downsize: true
         setFromUnspecified: false
@@ -21,8 +24,6 @@ metadata:
   name: gpu-reactive-policy
   namespace: default
 spec:
-  experimental:
-    gpuKaiContract: v1alpha1-2026-07
   scope:
     labelSelector:
       matchLabels:

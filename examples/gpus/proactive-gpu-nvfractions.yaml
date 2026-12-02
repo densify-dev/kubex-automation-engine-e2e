@@ -1,0 +1,80 @@
+# Apply only after satisfying the NvFractions prerequisites and readiness checks
+# in charts/kubex-automation-engine/docs/GPU-Sharing-with-KAI.md,
+# which pins the KAI installation to v0.19.1.
+# Enable Kubex's additional pod webhook and built-in kubex-unlimited-gpu-queue.
+# Supply a Kubex recommendation with gpu.recommendedGpuRequest for container app.
+# Proactive output is an equal request/limit pair, not opportunistic burst capacity.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: proactive-gpu-nvfractions
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: AutomationStrategy
+metadata:
+  name: proactive-gpu-nvfractions
+  namespace: proactive-gpu-nvfractions
+spec:
+  enablement:
+    overrideScheduler: kai
+    gpu:
+      requests:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+  kai:
+    gpuSharingMode: NvFractions
+    gpuComputeMode: sm-sharing
+    setQueueWhenSpecified: false
+  inPlaceResize:
+    enabled: false
+  podEviction:
+    enabled: true
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: ProactivePolicy
+metadata:
+  name: proactive-gpu-nvfractions
+  namespace: proactive-gpu-nvfractions
+spec:
+  scope:
+    labelSelector:
+      matchLabels:
+        app: proactive-gpu-nvfractions-demo
+    workloadTypes:
+      - Deployment
+  automationStrategyRef:
+    name: proactive-gpu-nvfractions
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proactive-gpu-nvfractions-demo
+  namespace: proactive-gpu-nvfractions
+  labels:
+    app: proactive-gpu-nvfractions-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: proactive-gpu-nvfractions-demo
+  template:
+    metadata:
+      labels:
+        app: proactive-gpu-nvfractions-demo
+    spec:
+      containers:
+        - name: app
+          image: nvidia/cuda:13.0.2-base-ubi8
+          command: ["sleep", "infinity"]
+          resources:
+            requests:
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1

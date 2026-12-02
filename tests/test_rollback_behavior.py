@@ -1190,3 +1190,204 @@ class TestRollbackBehavior:
 
         assert threshold_failure["failureReason"] == "adoptionThresholdNotMet"
         assert "adoption threshold" in threshold_failure["failureMessage"]
+
+    # PD-61134: Amadeus rollback eviction loop. In each scenario the owner holds a real rollback
+    # target, then a filter or strategy setting that normally holds resizes back covers part of it,
+    # and the pod is recreated outside rollback so it runs off-target values. Once the owner is
+    # rolling back, the rollback values must be applied past those filters: at most one recreation,
+    # then a pod running the exact target and completion. Before the fix the replacement pod kept
+    # the filtered values and was evicted on every poll.
+
+    @pytest.mark.timeout(1200)
+    def test_rollback_completes_when_vpa_owns_target_requests(self, k8s_clients):
+        """Amadeus tst-eus2-ahcrs01b: VPA (updateMode Auto) owns the requests of 94 of 96 owners."""
+        self._restore_and_hold_in_backoff(k8s_clients)
+        k8s_clients.custom.patch_namespaced_custom_object(
+            GROUP,
+            VERSION,
+            self.NAMESPACE,
+            "automationstrategies",
+            self.STRATEGY_NAME,
+            {"spec": {"safetyChecks": {"enableVpaFilter": True, "blockResizeOnVpaControlledResources": True}}},
+        )
+        vpa = {
+            "apiVersion": "autoscaling.k8s.io/v1",
+            "kind": "VerticalPodAutoscaler",
+            "metadata": {"name": self.DEPLOYMENT, "namespace": self.NAMESPACE},
+            "spec": {
+                "targetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": self.DEPLOYMENT},
+                "updatePolicy": {"updateMode": "Auto"},
+                "resourcePolicy": {
+                    "containerPolicies": [
+                        {
+                            "containerName": "app",
+                            "controlledResources": ["cpu", "memory"],
+                            "controlledValues": "RequestsOnly",
+                        }
+                    ]
+                },
+            },
+        }
+        try:
+            k8s_clients.custom.create_namespaced_custom_object(
+                "autoscaling.k8s.io", "v1", self.NAMESPACE, "verticalpodautoscalers", vpa
+            )
+        except ApiException as exc:
+            if exc.status == 404:
+                pytest.skip("VPA CRD is not available on this cluster")
+            raise
+
+        pod = self._replace_pod(k8s_clients)
+        live = get_pod_resources(k8s_clients.core, self.NAMESPACE, pod.metadata.name)["app"]
+        assert live["requests"] != self.INITIAL_RESOURCES["requests"], "VPA must keep the requests off the rollback target"
+
+        # The Kubex webhook runs after VPA admission, so the rollback values win on the replacement.
+        self._assert_rollback_restores_target(k8s_clients)
+
+    @pytest.mark.timeout(1200)
+    def test_rollback_completes_when_hpa_owns_target_cpu(self, k8s_clients):
+        """Amadeus snowmid-prd/event-proxy: an HPA on CPU utilization owns the CPU dimensions."""
+        self._restore_and_hold_in_backoff(k8s_clients)
+        hpa = client.V2HorizontalPodAutoscaler(
+            metadata=client.V1ObjectMeta(name=self.DEPLOYMENT, namespace=self.NAMESPACE),
+            spec=client.V2HorizontalPodAutoscalerSpec(
+                scale_target_ref=client.V2CrossVersionObjectReference(
+                    api_version="apps/v1", kind="Deployment", name=self.DEPLOYMENT
+                ),
+                min_replicas=1,
+                max_replicas=1,
+                metrics=[
+                    client.V2MetricSpec(
+                        type="Resource",
+                        resource=client.V2ResourceMetricSource(
+                            name="cpu",
+                            target=client.V2MetricTarget(type="Utilization", average_utilization=80),
+                        ),
+                    )
+                ],
+            ),
+        )
+        client.AutoscalingV2Api().create_namespaced_horizontal_pod_autoscaler(self.NAMESPACE, hpa)
+
+        pod = self._replace_pod(k8s_clients)
+        live = get_pod_resources(k8s_clients.core, self.NAMESPACE, pod.metadata.name)["app"]
+        assert live["requests"].get("cpu") == self.ORIGINAL_RESOURCES["requests"]["cpu"]
+        assert live["requests"].get("memory") == self.INITIAL_RESOURCES["requests"]["memory"]
+
+        self._assert_rollback_restores_target(k8s_clients)
+
+    @pytest.mark.timeout(1200)
+    def test_rollback_completes_when_strategy_disables_target_direction(self, k8s_clients):
+        """Amadeus restktpaya (psl-*, fpi-*): the strategy disables a direction the rollback needs."""
+        self._restore_and_hold_in_backoff(k8s_clients)
+        # The template's 256Mi memory request is below the 320Mi target, so restoring it is an upsize.
+        k8s_clients.custom.patch_namespaced_custom_object(
+            GROUP,
+            VERSION,
+            self.NAMESPACE,
+            "automationstrategies",
+            self.STRATEGY_NAME,
+            {"spec": {"enablement": {"memory": {"requests": {"upsize": False}}}}},
+        )
+
+        pod = self._replace_pod(k8s_clients)
+        live = get_pod_resources(k8s_clients.core, self.NAMESPACE, pod.metadata.name)["app"]
+        assert live["requests"].get("memory") == self.ORIGINAL_RESOURCES["requests"]["memory"]
+        assert live["requests"].get("cpu") == self.INITIAL_RESOURCES["requests"]["cpu"]
+
+        self._assert_rollback_restores_target(k8s_clients)
+
+    @pytest.mark.timeout(1200)
+    def test_rollback_completes_when_container_skip_blocks_target(self, k8s_clients):
+        """Amadeus restktpaya (psl-* gmc container): a skip-containers annotation covers the container."""
+        self._restore_and_hold_in_backoff(k8s_clients)
+        k8s_clients.apps.patch_namespaced_deployment(
+            self.DEPLOYMENT,
+            self.NAMESPACE,
+            {"metadata": {"annotations": {self.SKIP_CONTAINERS_ANNOTATION: "app"}}},
+        )
+
+        pod = self._replace_pod(k8s_clients)
+        live = get_pod_resources(k8s_clients.core, self.NAMESPACE, pod.metadata.name)["app"]
+        assert live["requests"] == self.ORIGINAL_RESOURCES["requests"]
+        assert live["limits"] == self.ORIGINAL_RESOURCES["limits"]
+
+        self._assert_rollback_restores_target(k8s_clients)
+
+    SKIP_CONTAINERS_ANNOTATION = "rightsizing.kubex.ai/skip-containers"
+    ROLLBACK_RECREATION_EVENTS = {"RollbackPodEvicted", "RollbackPDBOverride"}
+
+    def _restore_and_hold_in_backoff(self, k8s_clients) -> None:
+        """Drive a real failure and rollback, then hold the owner in backingOff with its rollback target."""
+        self._wait_for_initial_monitoring_success(k8s_clients)
+        self._patch_rollback_policy_target(k8s_clients, "lastSuccessful")
+        self._patch_rollback_policy_monitoring_period(k8s_clients, "90s")
+        # Long backoff so the owner stays in backingOff while the scenario is set up.
+        self._patch_rollback_policy_backoff(k8s_clients, time_period="30m", max_attempts=3)
+        self._patch_static_policy_resources(k8s_clients, self.FAILING_RESOURCES)
+        self._wait_for_pod_resources(k8s_clients, self.FAILING_RESOURCES, timeout=300)
+        self._wait_for_state_modes(k8s_clients, {"rollingBack", "backingOff"}, timeout=300)
+        restored = self._wait_for_restored_pod(k8s_clients, set(), timeout=300)
+        assert pod_is_ready(restored)
+        self._wait_for_state_mode(k8s_clients, "backingOff", timeout=180)
+
+    def _replace_pod(self, k8s_clients):
+        """Delete the workload's pod and return its Ready replacement, sized by admission."""
+        old = get_deployment_pod(k8s_clients.core, self.NAMESPACE, self.DEPLOYMENT)
+        old_uid = str(old.metadata.uid)
+        k8s_clients.core.delete_namespaced_pod(old.metadata.name, self.NAMESPACE)
+        pod_box = {"value": None}
+
+        def replacement_ready():
+            pods = k8s_clients.core.list_namespaced_pod(
+                self.NAMESPACE, label_selector=f"app={self.DEPLOYMENT}"
+            ).items
+            for pod in pods:
+                if (
+                    str(pod.metadata.uid) != old_uid
+                    and pod.metadata.deletion_timestamp is None
+                    and pod_is_ready(pod)
+                ):
+                    pod_box["value"] = pod
+                    return True
+            return False
+
+        wait_for(replacement_ready, timeout=240, message="Ready replacement pod")
+        return pod_box["value"]
+
+    def _rollback_recreations(self, k8s_clients) -> int:
+        total = 0
+        for event in k8s_clients.core.list_namespaced_event(self.NAMESPACE).items:
+            involved = event.involved_object
+            if not involved or involved.kind != "Pod" or not involved.name.startswith(f"{self.DEPLOYMENT}-"):
+                continue
+            if event.reason in self.ROLLBACK_RECREATION_EVENTS:
+                total += int(event.count or 1)
+        return total
+
+    def _assert_rollback_restores_target(self, k8s_clients) -> None:
+        """Return the owner to rollingBack; rollback must apply its exact values and complete."""
+        recreations_before = self._rollback_recreations(k8s_clients)
+        state = self._rollback_state(k8s_clients)
+        assert state is not None
+        state["mode"] = "rollingBack"
+        state.pop("expiryAt", None)
+        state["rollbackStartedAt"] = (
+            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        k8s_clients.apps.patch_namespaced_deployment(
+            self.DEPLOYMENT,
+            self.NAMESPACE,
+            {"metadata": {"annotations": {ROLLBACK_STATE_ANNOTATION: json.dumps(state)}}},
+        )
+        assert self._rollback_state(k8s_clients)["mode"] == "rollingBack"
+
+        completed = self._wait_for_state_mode(k8s_clients, "backingOff", timeout=300)
+        assert completed.get("expiryAt")
+        restored = self._wait_for_restored_pod(k8s_clients, set(), timeout=120)
+        assert pod_is_ready(restored)
+        # One replica: an in-place resize needs no recreation, eviction needs exactly one.
+        assert self._rollback_recreations(k8s_clients) - recreations_before <= 1, (
+            "rollback must reach its target with a single recreation, not loop"
+        )
+        assert not self._event_seen(k8s_clients, "RollbackRecreationLimitReached")
