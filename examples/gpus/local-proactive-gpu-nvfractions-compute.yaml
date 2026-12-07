@@ -1,0 +1,119 @@
+# Runs real CUDA matrix multiplications continuously. Delete after testing.
+# Illustrative only; do not apply pending NvFractions release validation.
+# KAI vX.Y.Z is unresolved; GPU Fractioning 0.1.9 compatibility is unvalidated.
+# Requires KAI in NvFractions mode, Kubex's additional pod webhook,
+# and a suitable queue, such as the built-in kubex-unlimited-gpu-queue.
+# Requires external Prometheus GPU recording rules; these are not shipped here.
+# See charts/kubex-automation-engine/docs/GPU-Sharing-with-KAI.md
+# and examples/gpus/README.md for monitoring and backend prerequisites.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: local-proactive-gpu-nvfractions-compute
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: AutomationStrategy
+metadata:
+  name: local-proactive-gpu-nvfractions-compute
+  namespace: local-proactive-gpu-nvfractions-compute
+spec:
+  enablement:
+    overrideScheduler: kai
+    gpu:
+      requests:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+  kai:
+    gpuSharingMode: NvFractions
+    gpuComputeMode: time-slicing
+    setQueueWhenSpecified: false
+  inPlaceResize:
+    enabled: false
+  podEviction:
+    enabled: true
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: LocalProactivePolicy
+metadata:
+  name: local-proactive-gpu-nvfractions-compute
+  namespace: local-proactive-gpu-nvfractions-compute
+spec:
+  scope:
+    labelSelector:
+      matchLabels:
+        app: local-proactive-gpu-nvfractions-compute-demo
+    workloadTypes:
+      - Deployment
+  automationStrategyRef:
+    name: local-proactive-gpu-nvfractions-compute
+  analysis:
+    interval: 1h
+    minimumHistory: 5m
+    gpu: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: local-proactive-gpu-nvfractions-compute-demo
+  namespace: local-proactive-gpu-nvfractions-compute
+  labels:
+    app: local-proactive-gpu-nvfractions-compute-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: local-proactive-gpu-nvfractions-compute-demo
+  template:
+    metadata:
+      labels:
+        app: local-proactive-gpu-nvfractions-compute-demo
+    spec:
+      containers:
+        - name: app
+          image: pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
+          command: ["python", "-u", "-c"]
+          args:
+            - |
+              import time
+              import torch
+
+              if not torch.cuda.is_available():
+                  raise RuntimeError("CUDA is required; this example does not run on CPU")
+
+              print(f"GPU: {torch.cuda.get_device_name(0)}", flush=True)
+              size = 4096
+              a = torch.ones((size, size), device="cuda")
+              b = torch.ones_like(a)
+              c = torch.empty_like(a)
+              torch.mm(a, b, out=c)
+              torch.testing.assert_close(c, torch.full_like(c, size))
+              torch.cuda.synchronize()
+              print("CUDA matrix multiplication self-check passed", flush=True)
+
+              # ponytail: duty cycle approximates SM utilization; tune against measured utilization.
+              target_duty_cycle = 0.25
+              while True:
+                  started = time.perf_counter()
+                  for _ in range(100):
+                      torch.mm(a, b, out=c)
+                  torch.cuda.synchronize()
+                  elapsed = time.perf_counter() - started
+                  print(
+                      f"100 CUDA matmuls, {size}x{size}: {elapsed:.2f}s, "
+                      f"{2 * size**3 * 100 / elapsed / 1e12:.2f} TFLOP/s, "
+                      f"{torch.cuda.memory_allocated() / 1024**2:.0f} MiB tensor memory",
+                      flush=True,
+                  )
+                  time.sleep(elapsed * (1 / target_duty_cycle - 1))
+          resources:
+            requests:
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1

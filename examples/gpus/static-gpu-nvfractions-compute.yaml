@@ -28,7 +28,7 @@ spec:
         ceiling: "0.99999"
   kai:
     gpuSharingMode: NvFractions
-    gpuComputeMode: sm-sharing
+    gpuComputeMode: time-slicing
   inPlaceResize:
     enabled: false
   podEviction:

@@ -1,0 +1,86 @@
+# Reserves a real GPU but only sleeps; it makes no CUDA calls.
+# Illustrative only; do not apply pending NvFractions release validation.
+# KAI vX.Y.Z is unresolved; GPU Fractioning 0.1.9 compatibility is unvalidated.
+# Requires KAI in NvFractions mode, Kubex's additional pod webhook,
+# and a suitable queue, such as the built-in kubex-unlimited-gpu-queue.
+# Requires external Prometheus GPU recording rules; these are not shipped here.
+# See charts/kubex-automation-engine/docs/GPU-Sharing-with-KAI.md
+# and examples/gpus/README.md for monitoring and backend prerequisites.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: local-proactive-gpu-nvfractions
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: AutomationStrategy
+metadata:
+  name: local-proactive-gpu-nvfractions
+  namespace: local-proactive-gpu-nvfractions
+spec:
+  enablement:
+    overrideScheduler: kai
+    gpu:
+      requests:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+      limits:
+        downsize: true
+        upsize: true
+        setFromUnspecified: true
+        ceiling: "0.99999"
+  kai:
+    gpuSharingMode: NvFractions
+    gpuComputeMode: time-slicing
+    setQueueWhenSpecified: false
+  inPlaceResize:
+    enabled: false
+  podEviction:
+    enabled: true
+---
+apiVersion: rightsizing.kubex.ai/v1alpha1
+kind: LocalProactivePolicy
+metadata:
+  name: local-proactive-gpu-nvfractions
+  namespace: local-proactive-gpu-nvfractions
+spec:
+  scope:
+    labelSelector:
+      matchLabels:
+        app: local-proactive-gpu-nvfractions-demo
+    workloadTypes:
+      - Deployment
+  automationStrategyRef:
+    name: local-proactive-gpu-nvfractions
+  analysis:
+    interval: 1h
+    minimumHistory: 17m
+    gpu: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: local-proactive-gpu-nvfractions-demo
+  namespace: local-proactive-gpu-nvfractions
+  labels:
+    app: local-proactive-gpu-nvfractions-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: local-proactive-gpu-nvfractions-demo
+  template:
+    metadata:
+      labels:
+        app: local-proactive-gpu-nvfractions-demo
+    spec:
+      containers:
+        - name: app
+          image: nvidia/cuda:13.0.2-base-ubi8
+          command: ["sleep", "infinity"]
+          resources:
+            requests:
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1
