@@ -23,6 +23,7 @@ rules:
   resources:
   - limitranges
   - nodes
+  - replicationcontrollers
   - resourcequotas
   verbs:
   - get
@@ -61,13 +62,6 @@ rules:
   - patch
 - apiGroups:
   - ""
-  resources:
-  - replicationcontrollers
-  verbs:
-  - list
-  - watch
-- apiGroups:
-  - ""
   - events.k8s.io
   resources:
   - events
@@ -92,6 +86,14 @@ rules:
   - apps
   resources:
   - replicasets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - apps.openshift.io
+  resources:
+  - deploymentconfigs
   verbs:
   - get
   - list

@@ -82,7 +82,7 @@ Rollback policies are also fully supported by the controller and must be managed
 | `scope[].podLabels` | `ClusterProactivePolicy.spec.scope.labelSelector` | Converted into `matchLabels` or `matchExpressions`. |
 | `scope[].weight` | `ClusterProactivePolicy.spec.weight` | Higher weight wins within the same policy type. |
 | `scope[].containers` | `ClusterProactivePolicy.spec.scope.containers` | Exact container names. Empty means all automatable containers. |
-| `policy.policies.<name>.allowedPodOwners` | `ClusterProactivePolicy.spec.scope.workloadTypes` | Supported values: `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob`, `Rollout`, `Job`, `AnalysisRun`, `StrimziPodSet` (opt-in), `Model`. |
+| `policy.policies.<name>.allowedPodOwners` | `ClusterProactivePolicy.spec.scope.workloadTypes` | Supported values: `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob`, `Rollout`, `Job`, `AnalysisRun`, `StrimziPodSet` (opt-in), `Model`, `DeploymentConfig`. |
 | `policy.policies.<name>.safetyChecks.maxAnalysisAgeDays` | `ClusterProactivePolicy.spec.safetyChecks.maxAnalysisAgeDays` | Per-policy value wins over top-level `policy.safetyChecks.maxAnalysisAgeDays`. |
 | `policy.safetyChecks.maxAnalysisAgeDays` | `ClusterProactivePolicy.spec.safetyChecks.maxAnalysisAgeDays` | Backward-compatible fallback when not set per policy. |
 
@@ -105,6 +105,7 @@ Important:
 - `ReplicaSet` is not supported in `allowedPodOwners`; use `Deployment` to cover Deployment-managed pods.
 - `StrimziPodSet` support is opt-in in `allowedPodOwners`.
 - `Model` is included in default workload types when policy `workloadTypes` is omitted. Keep `allowedPodOwners: [Model]` when you want Helm-generated scope restricted to KubeAI `Model` objects only.
+- `DeploymentConfig` is supported only when explicitly listed in `allowedPodOwners`; it is excluded from the default scope. OpenShift `ReplicationController` objects are traversed only to resolve their owning `DeploymentConfig`.
 - Helm can reference a `ClusterAutomationStrategy` that was created outside Helm if the names match.
 
 Example:
