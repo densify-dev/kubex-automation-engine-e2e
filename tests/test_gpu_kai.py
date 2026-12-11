@@ -254,7 +254,7 @@ class TestGpuKai:
             def gpu_fraction_ready() -> bool:
                 nonlocal annotated_pod
                 pod = get_deployment_pod(k8s_clients.core, "gpu-kai", "gpu-kai-demo")
-                if (pod.metadata.annotations or {}).get("gpu-fraction") == "0.7":
+                if (pod.metadata.annotations or {}).get("gpu-fraction") == "0.8":
                     annotated_pod = pod
                     return True
                 return False
@@ -268,7 +268,7 @@ class TestGpuKai:
             assert pod is not None
             resources = get_pod_resources(k8s_clients.core, "gpu-kai", pod.metadata.name)
             assert pod.metadata.labels.get("kai.scheduler/queue") == "my-queue"
-            assert pod.metadata.annotations.get("gpu-fraction") == "0.7"
+            assert pod.metadata.annotations.get("gpu-fraction") == "0.8"
             assert resources["app"]["requests"].get("cpu") == "200m"
             assert resources["app"]["limits"].get("cpu") == "600m"
             assert resources["app"]["requests"].get("nvidia.com/gpu") is None
