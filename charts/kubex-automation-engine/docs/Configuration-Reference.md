@@ -82,11 +82,11 @@ Controllers evaluate the resource configuration, not the presence of work at the
 | `kubex.clusterName` | Cluster identifier presented to Kubex |
 | `kubexCredentials.username` | Required when `createSecrets=true` |
 | `kubexCredentials.epassword` | Required when `createSecrets=true` |
-| `gateway.configSecretName` | Required when `createSecrets=false` |
+| `gateway.configSecretName` | Required when `createSecrets=false` and `gateway.enabled=true` |
 
 ## External Credential Secret
 
-If you want to manage the Kubex credential secret outside Helm, disable Helm secret creation and point the gateway sidecar at a pre-created secret:
+With `gateway.enabled=true`, if you want to manage the Kubex credential secret outside Helm, disable Helm secret creation and point the gateway sidecar at a pre-created secret:
 
 ```yaml
 createSecrets: false
@@ -95,7 +95,9 @@ gateway:
   configSecretName: kubex-gateway-config
 ```
 
-Use `gateway.configSecretName` to reference the Secret name. This is the only chart value used to locate an externally managed gateway secret when `createSecrets=false`.
+Use `gateway.configSecretName` to reference the Secret name. This is the only chart value used to locate an externally managed gateway secret when `createSecrets=false` and the gateway is enabled.
+
+For a credential-free, gateway-free installation, set both `gateway.enabled=false` and `createSecrets=false`. No external gateway Secret or Kubex hostname is needed. Disabling the gateway alone does not disable Secret creation or credential validation. See the [gateway-free example](./Getting-Started.md#for-standalone-installation).
 
 The Secret must:
 
@@ -132,7 +134,7 @@ Keep `kubex.url.host` set in your values file so the release configuration still
 
 For non-TLS upstream endpoints, set `kubex.url.scheme` to `http`.
 
-Note: `kubexCredentials.userSecretName` is currently not consumed by this chart. When `createSecrets=false`, set `gateway.configSecretName` instead.
+Note: `kubexCredentials.userSecretName` is currently not consumed by this chart. When `createSecrets=false` and the gateway is enabled, set `gateway.configSecretName` instead.
 
 ## Secondary/DR Cluster Mode
 
@@ -211,6 +213,21 @@ secondaryCluster:
 | `cleanup.securityContext` | chart default | Container security context for the pre-delete cleanup job |
 | `cleanup.resources` | requests `cpu: 10m`, `memory: 32Mi`; limits `memory: 64Mi` | Resource requests and limits for the pre-delete cleanup job |
 
+### vLLM KV cache discovery permissions
+
+| Value | Default | Purpose |
+| --- | --- | --- |
+| `rbac.vllm.podLogs.enabled` | `false` | Grant `get` on `pods/log` for the Log source |
+| `rbac.vllm.podLogs.namespaces` | `[]` | Namespaces for the enabled log grant; empty grants cluster-wide access |
+| `rbac.vllm.podExec.enabled` | `false` | Grant `create` on `pods/exec` for the Exec source |
+| `rbac.vllm.podExec.namespaces` | `[]` | Namespaces for the enabled exec grant when `allNamespaces` is `false` |
+| `rbac.vllm.podExec.allNamespaces` | `true` | Grant exec cluster-wide when enabled; set `false` and list namespaces to restrict access |
+
+These grants require `rbac.create: true`. Neither is enabled by default, but
+external RBAC can still permit Log or Exec discovery. See the
+[RBAC guide](./RBAC-Guide.md#optional-vllm-log-and-exec-permissions) for a
+namespace-restricted example.
+
 ### Build Information Metrics
 
 The controller and the gateway sidecar each expose a build information gauge with a constant value of `1`:
@@ -226,7 +243,7 @@ When `metrics.serviceMonitor.enabled` is `true`, the ServiceMonitor scrapes both
 
 ### Pod Ownership Metric
 
-The controller's `/metrics` endpoint exposes `kubex_pod_owner{namespace, pod, owner_kind, owner_name}` as a gauge with value `1`. A pod with no owner uses its own name and kind `Pod`. For a pod owned by a Kubernetes ReplicaSet, Job, or OpenShift ReplicationController, the metric resolves the highest supported workload owner when available. ReplicationControllers are only traversed as intermediates for OpenShift `DeploymentConfig` ownership and are not reported as standalone workload owners. All other owner kinds, including custom resources, are reported as-is. If there are multiple owner references, the controller reference takes precedence; otherwise, the first reference is used.
+The controller's `/metrics` endpoint exposes `kubex_pod_owner{namespace, pod, owner_kind, owner_name}` as a gauge with value `1`. A pod with no owner uses its own name and kind `Pod`. For a pod owned by a Kubernetes ReplicaSet, Job, or ReplicationController, the metric uses that object's owner if available, and otherwise uses the direct owner. All other owner kinds, including custom resources, are reported as-is. If there are multiple owner references, the controller reference takes precedence; otherwise, the first reference is used.
 
 If your recording rules use kube-state-metrics ownership series instead, set `metrics.podOwnerEnabled: false` in Helm values or pass `--metrics-pod-owner=false` to the controller binary. This disables the collector and its informer requests without affecting other metrics or existing controller watches. Update any queries that still depend on `kubex_pod_owner` before disabling it.
 
@@ -405,7 +422,7 @@ Webhook behavior notes:
 | --- | --- |
 | `policy.defaultPolicy` | Default strategy name used when a scope omits `policy` |
 | `policy.policies` | Map of strategy definitions generated as `ClusterAutomationStrategy` resources |
-| `policy.policies.<name>.allowedPodOwners` | Comma-separated workload owner types copied into generated `ClusterProactivePolicy.scope.workloadTypes`. Supported values: `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob`, `Rollout`, `Job`, `AnalysisRun`, `StrimziPodSet`, `Model`, `DeploymentConfig`. `ReplicaSet` and `ReplicationController` are not supported as standalone workload types. |
+| `policy.policies.<name>.allowedPodOwners` | Comma-separated workload owner types copied into generated `ClusterProactivePolicy.scope.workloadTypes`. Supported values: `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob`, `Rollout`, `Job`, `AnalysisRun`, `StrimziPodSet`, `Model`. `ReplicaSet` is not supported. |
 | `policy.policies.<name>.enablement` | Resource change permissions and optional floor/ceiling bounds |
 | `policy.policies.<name>.inPlaceResize` | In-place resize controls |
 | `policy.policies.<name>.podEviction` | Eviction fallback controls |

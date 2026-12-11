@@ -157,7 +157,6 @@ spec:
                       - AnalysisRun
                       - StrimziPodSet
                       - Model
-                      - DeploymentConfig
                       type: string
                     type: array
                 required:
