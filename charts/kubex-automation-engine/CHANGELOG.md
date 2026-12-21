@@ -2,25 +2,60 @@
 
 All notable changes to the Kubex Automation Engine Helm chart will be documented in this file.
 
+---
+
 ## [Unreleased]
 
-### Changed
-- Support standalone gateway-free deployment without a gateway Secret volume or stub URL. Accept `global.clusterName` as a cluster-name fallback and let umbrella charts set CRD retry instructions through `crdCheck.retryChart`.
-
 ### Added
-- Publish runtime- and policy-generation-scoped KV input-history readiness between sizing runs. Reuse sizing's history, engine and cache checks without changing its interval, targets or calibration.
-- `rbac.vllm.podLogs` and `rbac.vllm.podExec`, disabled by default, can grant `pods/log` and `pods/exec` in every namespace for the Log and Exec sources of LocalProactivePolicy KV cache sizing. A policy that doesn't list its sources uses them while the grants exist; set `enabled: false` to turn a source off, or list namespaces to narrow it (`podExec` then needs `allNamespaces: false`).
-- A `LimitRangeFiltered` Warning event on the workload when the policy reconciler finds a recommended value that would violate a namespace `LimitRange`. The recommendation keeps the value, and pod admission decides after the strategy floor and ceiling clamp it. The event names the container, resource, recommended value and LimitRange. Values dropped later at pod admission or in-place resize show only in the filter summary (`limit-range-violated`).
-- The `kubex_local_proactive_history_seconds` gauge: the history the latest LocalProactivePolicy analysis counted for each signal of a container, including containers skipped for short history, so a UI can show how far a container is from `minimumHistory`. A vLLM container sized from KV cache occupancy counts its memory signals in KV cache records at its current cache size since its engine started; its memory series are absent until those records are read. A failed analysis removes the workload's series.
+- Support OpenShift DeploymentConfigs as opt-in workload targets for automation policies, including Pod ownership through ReplicationControllers.
+- Optional `spec.failuresDuringMonitoring` on `RollbackPolicy` and `ClusterRollbackPolicy` sets how many failures a pod may show during the monitoring window before it stops counting as healthy. A failure is an OOMKilled termination or a crash of a container seen in `CrashLoopBackOff`. It defaults to `2`, which tolerates one failure; `1` fails a pod on its first.
 
 ### Fixed
-- Preserve retained target provenance and unaffected sizing evidence during eligibility maintenance. Retain RecommendOnly targets through transient query failures, but never restore license-blocked or grace-expired targets.
-- Container cleanup removes only that container's signal history. Rollout-only history waits no longer schedule analyses in the past.
-- A KV-sized vLLM container no longer restarts for every small rise in its target. Any rise used to skip `minimumChangePercent`, so a target at 0.39 went to 0.40 for 2.6%. Now only a rise from a target under the need, the blocks in use or one request at `--max-model-len` with its headroom, skips it, as does any rise for a cache at 95% occupancy or more; a rise inside the headroom waits for the minimum change like a fall.
-- KV cache sizing no longer stops with `kv-bytes-disagree` after the first resize of a vLLM workload from a whole GPU to a fraction. The Calibration source fitted startups from both, and vLLM's profiling counts hundreds of MB less outside the cache on a NvFractions fraction, so its bytes per block came out about 5% high. Calibration now keeps startups on a whole GPU and on each sharing mode (HAMi-core, NvFractions) apart, read from each pod. Calibrations saved before the upgrade don't say which they used, so every workload's Calibration starts over once, which also clears a workload stuck this way; until two new startups bound B, the other sources size it.
-- Eligibility maintenance removes signal history for withdrawn or departed containers and resets measured history when eligibility blocks analysis, without clearing unaffected sizing evidence.
-- A vLLM container under KV cache sizing is analyzed again soon after it gets its records instead of a full `interval` later: its short-history wait follows the workload's latest record, KV cache records included, and a new workload or engine with no record yet looks again after `minimumHistory`, as other new workloads do, for its first hour. A latest record from before the engine started counts as none, an engine still loading, before vLLM reports its cache, counts its age from its container's start, and a cache pinned with `--kv-cache-memory-bytes` or `--num-gpu-blocks-override` keeps the usual wait. A short-history wait counts only the signals the analysis read.
-- A workload whose namespace has a LimitRange no longer fails to create pods when the policy's resources violate that LimitRange. The `limit-range-violated` filter now also runs at admission and in-place resize against the LimitRanges that exist at that moment and the final, bounds-clamped value, so a violating value is skipped and the pod keeps its own resources. The filter now checks `min` and `max` on both requests and limits, and `maxLimitRequestRatio`, as the API server's LimitRanger does.
+- Rollback monitoring no longer counts a pod as healthy just because it is Running and Ready when the window ends after it failed earlier in it. OOMKilled terminations dated inside the window, including a container's previous termination, and crashes seen while a container is in `CrashLoopBackOff` are counted per pod and fail the pod at `spec.failuresDuringMonitoring`; a pod still crash-looping when the window ends fails regardless. The failures are recorded on the owner for the monitoring attempt, and the adoption threshold still decides the rollback.
+- With KV cache sizing off, vLLM containers are skipped with `vllm-kv-sizing` again, as before 1.21.1, and any target they have is withdrawn, even when a query fails, the pod is pending or a rollout replaces a container with vLLM under the same name. Admission, the copy of recommendations onto running pods and resizes all leave such a target out of vLLM pods, also when the policy is gone or can't be read, as when a workload scaled to zero scales back up. 1.21.1 sized them from GPU memory bytes, which follow the memory vLLM reserves at start rather than what it needs, so in `Apply` mode each run shrank the pod until vLLM failed to start for lack of KV cache memory. The skip message says to enable KV-cache sizing to automate their GPU allocation, and links the new [vLLM KV-cache sizing](./docs/vllm-kv-cache-sizing.md) guide.
+- A vLLM cache that preempts is now sized for all its blocks plus headroom, instead of having its target withdrawn, so a downsize that preempts is raised again on the next run. Preemptions count over the last two analysis intervals plus 10 minutes rather than the whole window, so a late or missed run doesn't lose them. A run that sees preemptions can raise the same engine's target but can't lower it, even if the largest cache that preempted rolls first. A cache that preempted still has its target withdrawn when it can't be sized, as when the larger target is above one GPU or a series is missing, but not while a larger recovery target rolls out beside the replicas that preempted, which are sized for their blocks again instead. After upgrading, a target withdrawn for a preemption older than the new window can be published again from occupancy, so in `Apply` mode a cache that preempts again gets its larger target on the next run. Where `analysis.window` is shorter than two intervals the window grows, so an older preemption counts again on the first run.
+- A resize no longer restarts a vLLM cache's history. KV cache demand is read in blocks across the cache sizes the engine ran at, and the history counts each 5 minutes once at any size, from the `kubex:vllm_kv_cache_coverage` records of `kubex-autotuner` 1.0.3. Those start when that chart is installed: until they hold `minimumHistory`, and without them, the history stays per cache size. The demand across sizes needs no chart change. After an engine change, history starts on the first run that sees only the new engine, so the old engine's demand during the rollout doesn't count. Sizing leaves out records with out-of-range timestamps, cache usage below 0% or above 100%, or non-finite visible GPU memory. A cache size younger than `minimumHistory` can grow but isn't sized below the cache it runs with. If its first record has usage but no preemption series yet, a resize waits with `short-history` and a preemption recovery keeps its target, even with coverage records.
+
+---
+
+## [1.21.2] - 2026-12-16
+
+### Added
+- Set `priorityClassName` to assign an existing Kubernetes PriorityClass to the engine pod. Leave it unset to keep the cluster's default priority.
+
+### Changed
+- Autotuner recommendation annotations now use `gpu-license-limit-reached` and `gpu-eligibility-unknown` to match other skip reasons. Update filters that match `GPU_LICENSE_LIMIT_REACHED` or `GPU_ELIGIBILITY_UNKNOWN`.
+
+### Fixed
+- Umbrella charts can now use the engine's vLLM permissions for pod logs and exec without overriding explicit `false` settings. Both permissions remain off by default in standalone installs.
+- The controller is built with Go 1.27.5 and an updated `golang.org/x/net` dependency that fix published high-severity CVEs in the standard library and HTTP stack.
+- The cleanup image uses Alpine 3.25 to pick up the BusyBox fix for CVE-2026-38754 on ARM64 as well as AMD64.
+
+---
+
+## [1.21.1] - 2026-12-14
+
+### Fixed
+- With KV cache sizing off, vLLM containers are sized from compute utilization and GPU memory bytes like any other container, instead of being skipped with `vllm-kv-sizing`. In `Apply` mode, policies with `kvCacheSizing.enabled: false`, set or left at the default, start resizing their vLLM workloads after the upgrade. Use `RecommendOnly` or narrow the policy's scope first to review the targets.
+
+## [1.21.0] - 2026-12-11
+
+### Breaking
+- **[Time-slicing-only KAI compute mode](./BREAKING.md#upgrading-to-1210-or-later-time-slicing-only-kai-compute-mode)**: Migrate `spec.kai.gpuComputeMode: sm-sharing` on AutomationStrategy and ClusterAutomationStrategy resources before upgrading. Only `time-slicing` remains accepted.
+
+### Added
+- LocalProactivePolicy GPU autotuning derives GPU request and limit recommendations from workload metrics (must be used with [Kubex Autotuner](https://autotuner.kubex.ai)).
+- vLLM GPU memory sizing uses KV cache occupancy, model requirements and configurable headroom (must be used with [Kubex Autotuner](https://autotuner.kubex.ai)).
+- A shared allowance of eight physical GPUs per cluster across all LocalProactivePolicies.
+- Optional `rbac.vllm.podLogs` and `rbac.vllm.podExec` grants support KV cache discovery. Both default to disabled.
+
+### Fixed
+- Pod admission and in-place resize check current LimitRanges against final, strategy-bounded values, including request/limit ratios and pod totals. A `LimitRangeFiltered` Warning event identifies raw recommendations that violate namespace constraints.
+
+### Security
+- Update `github.com/moby/spdystream` from v0.5.0 to v0.5.1 to fix CVE-2026-35469.
+
+---
 
 ## [1.20.0] - 2026-12-02
 

@@ -11,6 +11,10 @@ from kubernetes.client.rest import ApiException
 from bootstrap import ignore_not_found
 from example_utils import EXAMPLES_ROOT, apply_manifest, delete_manifest_in_reverse
 from helpers import (
+    CONTAINER_FAILURE_REASONS,
+    container_failure_reason,
+    deployment_container_failure_reason,
+    deployment_pods,
     find_recommendation_annotation_key,
     get_crd,
     GROUP,
@@ -187,6 +191,16 @@ def _wait_for_controller_log_contains(
     wait_for(logs_match, timeout=timeout, message=f"controller logs containing {needles}")
 
 
+# Queue named by the example manifests and the rollback workload; real KAI rejects pods whose queue is missing.
+KAI_QUEUE = "my-queue"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def kai_example_queue(k8s_clients):
+    with kai_queue(k8s_clients, KAI_QUEUE):
+        yield
+
+
 @pytest.mark.usefixtures("kind_cluster")
 class TestGpuKai:
     @pytest.mark.timeout(900)
@@ -254,7 +268,7 @@ class TestGpuKai:
             def gpu_fraction_ready() -> bool:
                 nonlocal annotated_pod
                 pod = get_deployment_pod(k8s_clients.core, "gpu-kai", "gpu-kai-demo")
-                if (pod.metadata.annotations or {}).get("gpu-fraction") == "0.7":
+                if (pod.metadata.annotations or {}).get("gpu-fraction") == "0.8":
                     annotated_pod = pod
                     return True
                 return False
@@ -267,8 +281,8 @@ class TestGpuKai:
             pod = annotated_pod
             assert pod is not None
             resources = get_pod_resources(k8s_clients.core, "gpu-kai", pod.metadata.name)
-            assert pod.metadata.labels.get("kai.scheduler/queue") == "my-queue"
-            assert pod.metadata.annotations.get("gpu-fraction") == "0.7"
+            assert pod.metadata.labels.get("kai.scheduler/queue") == KAI_QUEUE
+            assert pod.metadata.annotations.get("gpu-fraction") == "0.8"
             assert resources["app"]["requests"].get("cpu") == "200m"
             assert resources["app"]["limits"].get("cpu") == "600m"
             assert resources["app"]["requests"].get("nvidia.com/gpu") is None
@@ -482,7 +496,10 @@ class TestGpuKaiRollback:
                 resize_policy=[
                     client.V1ContainerResizePolicy(resource_name="memory", restart_policy="RestartContainer")
                 ],
-                pod_labels={"kai.scheduler/queue": "my-queue"},
+                pod_labels={"kai.scheduler/queue": KAI_QUEUE},
+                # GPU nodes on managed clusters (GKE) are tainted nvidia.com/gpu; fractional KAI pods
+                # request no nvidia.com/gpu resource, so they do not get the automatic toleration.
+                tolerations=[client.V1Toleration(key="nvidia.com/gpu", operator="Exists", effect="NoSchedule")],
                 pod_annotations={"gpu-fraction": "0.25"},
             )
 
@@ -497,6 +514,7 @@ class TestGpuKaiRollback:
                 mem_limit=self.INITIAL_RESOURCES["limits"]["memory"],
             )
             static_policy["spec"]["resources"]["containers"]["*"]["requests"]["gpu"] = "0.25"
+            static_policy["spec"]["resources"]["containers"]["*"]["limits"]["gpu"] = "0.25"
             k8s_clients.custom.create_namespaced_custom_object(
                 GROUP,
                 VERSION,
@@ -558,7 +576,11 @@ class TestGpuKaiRollback:
             {"spec": {"monitoringPeriod": monitoring_period}},
         )
 
+    # When the test last changed the resources; a failure only counts if it happened after this.
+    _failure_since: datetime | None = None
+
     def _patch_static_policy_resources(self, k8s_clients, resources: dict[str, dict[str, str]], gpu_fraction: str) -> None:
+        self._failure_since = datetime.now(timezone.utc)
         k8s_clients.custom.patch_namespaced_custom_object(
             GROUP,
             VERSION,
@@ -571,7 +593,7 @@ class TestGpuKaiRollback:
                         "containers": {
                             "*": {
                                 "requests": {**resources["requests"], "gpu": gpu_fraction},
-                                "limits": resources["limits"],
+                                "limits": {**resources["limits"], "gpu": gpu_fraction},
                             }
                         }
                     }
@@ -667,7 +689,7 @@ class TestGpuKaiRollback:
         self._patch_rollback_policy_backoff(k8s_clients, time_period="10s", max_attempts=max_attempts)
 
         wait_for(
-            lambda: self._deployment_failure_reason(k8s_clients) in {"CrashLoopBackOff", "OOMKilled"},
+            lambda: self._deployment_failure_reason(k8s_clients) in CONTAINER_FAILURE_REASONS,
             timeout=180,
             message="resource-driven failure status",
         )
@@ -697,35 +719,12 @@ class TestGpuKaiRollback:
         return completed["value"]
 
     def _deployment_failure_reason(self, k8s_clients) -> str | None:
-        pods = k8s_clients.core.list_namespaced_pod(
-            self.namespace,
-            label_selector=f"app={self.deployment}",
-        ).items
-        for pod in pods:
-            for status in pod.status.container_statuses or []:
-                if status.name != "app" or status.state is None:
-                    continue
-                if status.state.waiting is not None:
-                    return status.state.waiting.reason
-                if status.state.terminated is not None:
-                    return status.state.terminated.reason
-        return None
+        return deployment_container_failure_reason(k8s_clients, self.namespace, self.deployment, since=self._failure_since)
 
     def _delete_healthy_pods(self, k8s_clients) -> None:
-        pods = k8s_clients.core.list_namespaced_pod(
-            self.namespace,
-            label_selector=f"app={self.deployment}",
-        ).items
-        for pod in pods:
+        for pod in deployment_pods(k8s_clients, self.namespace, self.deployment):
             statuses = pod.status.container_statuses or []
-            if any(
-                status.state
-                and (
-                    (status.state.waiting and status.state.waiting.reason == "CrashLoopBackOff")
-                    or (status.state.terminated and status.state.terminated.reason == "OOMKilled")
-                )
-                for status in statuses
-            ):
+            if any(container_failure_reason(status, self._failure_since) is not None for status in statuses):
                 continue
             with ignore_not_found():
                 k8s_clients.core.delete_namespaced_pod(pod.metadata.name, self.namespace)
@@ -1035,6 +1034,54 @@ class TestGpuLiveValidation:
             since_time=started,
             timeout=720,
         )
+
+@contextmanager
+def kai_queue(k8s_clients, name: str):
+    """Ensure the KAI queue the test pods are labelled with exists.
+
+    The Kind bootstrap uses a KAI scheduler shim that ignores queues, but a real KAI scheduler
+    leaves pods Unschedulable (QueueDoesNotExist) when the queue is missing, and refuses non-preemptible
+    pods that exceed its quota, so the queue is unlimited (quota -1). Queues are
+    cluster-scoped, so one that already exists is left alone and only a queue created here is removed.
+    """
+    queue_group, queue_version, queue_plural = "scheduling.run.ai", "v2", "queues"
+    created = False
+    try:
+        k8s_clients.custom.get_cluster_custom_object(queue_group, queue_version, queue_plural, name)
+    except ApiException as exc:
+        # 404: no such queue, or the cluster has no KAI Queue CRD (shim scheduler). Create it below.
+        if exc.status != 404:
+            raise
+        try:
+            k8s_clients.custom.create_cluster_custom_object(
+                queue_group,
+                queue_version,
+                queue_plural,
+                {
+                    "apiVersion": f"{queue_group}/{queue_version}",
+                    "kind": "Queue",
+                    "metadata": {"name": name},
+                    "spec": {
+                        "resources": {
+                            resource: {"quota": -1, "limit": -1, "overQuotaWeight": 1}
+                            for resource in ("cpu", "memory", "gpu")
+                        }
+                    },
+                },
+            )
+            created = True
+        except ApiException as create_exc:
+            # 404: the cluster has no KAI Queue CRD; 409: the queue appeared in the meantime.
+            if create_exc.status not in (404, 409):
+                raise
+
+    try:
+        yield
+    finally:
+        if created:
+            with ignore_not_found():
+                k8s_clients.custom.delete_cluster_custom_object(queue_group, queue_version, queue_plural, name)
+
 
 @contextmanager
 def gpu_test_namespace(k8s_clients, namespace: str):

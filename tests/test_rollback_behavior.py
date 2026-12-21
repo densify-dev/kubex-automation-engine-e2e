@@ -9,7 +9,12 @@ import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
+from bootstrap import ignore_not_found
 from helpers import (
+    CONTAINER_FAILURE_REASONS,
+    container_failure_reason,
+    deployment_container_failure_reason,
+    deployment_pods,
     GROUP,
     POLL_INTERVAL,
     ROLLBACK_STATE_ANNOTATION,
@@ -301,7 +306,14 @@ class TestRollbackBehavior:
             {"spec": {"rollbackTarget": target}},
         )
 
+    # When the test last changed the resources; a failure only counts if it happened after this.
+    _failure_since: datetime.datetime | None = None
+
+    def _record_resource_change(self) -> None:
+        self._failure_since = datetime.datetime.now(datetime.timezone.utc)
+
     def _patch_static_policy_resources(self, k8s_clients, resources: dict[str, dict[str, str]]) -> None:
+        self._record_resource_change()
         k8s_clients.custom.patch_namespaced_custom_object(
             GROUP,
             VERSION,
@@ -323,6 +335,7 @@ class TestRollbackBehavior:
         )
 
     def _patch_static_policy_memory_resources(self, k8s_clients, requests: str, limits: str) -> None:
+        self._record_resource_change()
         k8s_clients.custom.patch_namespaced_custom_object(
             GROUP,
             VERSION,
@@ -707,7 +720,7 @@ class TestRollbackBehavior:
         self._patch_rollback_policy_backoff(k8s_clients, time_period="10s", max_attempts=max_attempts)
 
         wait_for(
-            lambda: self._deployment_failure_reason(k8s_clients) in {"CrashLoopBackOff", "OOMKilled"},
+            lambda: self._deployment_failure_reason(k8s_clients) in CONTAINER_FAILURE_REASONS,
             timeout=180,
             message="resource-driven failure status",
         )
@@ -745,41 +758,15 @@ class TestRollbackBehavior:
         return completed["value"]
 
     def _deployment_failure_reason(self, k8s_clients) -> str | None:
-        pods = k8s_clients.core.list_namespaced_pod(
-            self.NAMESPACE,
-            label_selector=f"app={self.DEPLOYMENT}",
-        ).items
-        for pod in pods:
-            for status in pod.status.container_statuses or []:
-                if status.name != "app" or status.state is None:
-                    continue
-                if status.state.waiting is not None:
-                    return status.state.waiting.reason
-                if status.state.terminated is not None:
-                    return status.state.terminated.reason
-        return None
+        return deployment_container_failure_reason(k8s_clients, self.NAMESPACE, self.DEPLOYMENT, since=self._failure_since)
 
     def _delete_healthy_pods(self, k8s_clients) -> None:
-        pods = k8s_clients.core.list_namespaced_pod(
-            self.NAMESPACE,
-            label_selector=f"app={self.DEPLOYMENT}",
-        ).items
-        for pod in pods:
+        for pod in deployment_pods(k8s_clients, self.NAMESPACE, self.DEPLOYMENT):
             statuses = pod.status.container_statuses or []
-            if any(
-                status.state
-                and (
-                    (status.state.waiting and status.state.waiting.reason == "CrashLoopBackOff")
-                    or (status.state.terminated and status.state.terminated.reason == "OOMKilled")
-                )
-                for status in statuses
-            ):
+            if any(container_failure_reason(status, self._failure_since) is not None for status in statuses):
                 continue
-            try:
+            with ignore_not_found():
                 k8s_clients.core.delete_namespaced_pod(pod.metadata.name, self.NAMESPACE)
-            except ApiException as exc:
-                if exc.status != 404:
-                    raise
 
     @pytest.mark.timeout(900)
     def test_rollback_monitoring_succeeds_and_clears_annotations(self, k8s_clients):
@@ -862,7 +849,7 @@ class TestRollbackBehavior:
         )
 
         wait_for(
-            lambda: self._deployment_failure_reason(k8s_clients) in {"CrashLoopBackOff", "OOMKilled"},
+            lambda: self._deployment_failure_reason(k8s_clients) in CONTAINER_FAILURE_REASONS,
             timeout=180,
             message="resource-driven failure status",
         )
@@ -981,7 +968,7 @@ class TestRollbackBehavior:
             timeout=300,
         )
         wait_for(
-            lambda: self._deployment_failure_reason(k8s_clients) in {"CrashLoopBackOff", "OOMKilled"},
+            lambda: self._deployment_failure_reason(k8s_clients) in CONTAINER_FAILURE_REASONS,
             timeout=180,
             message="rollback-triggering pod failure",
         )

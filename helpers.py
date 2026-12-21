@@ -37,6 +37,86 @@ ROLLBACK_STATE_ANNOTATION = "rightsizing.kubex.ai/rollback-state"
 STATIC_POLICY_ANNOTATION = "static.rightsizing.kubex.ai/desired-resource-requests"
 
 
+# Labels returned by container_failure_reason for a crashing workload container.
+CONTAINER_FAILURE_REASONS = frozenset({"CrashLoopBackOff", "OOMKilled", "Error"})
+
+
+def container_failure_reason(status, since: datetime | None = None) -> str | None:
+    """Return a failure label if a container is crash-looping or was OOM-killed.
+
+    Container runtimes and kubelet versions report the same OOM kill differently:
+    kind v1.32 shows ``CrashLoopBackOff``/``OOMKilled``, v1.37 shows a terminated
+    ``OOMKilled``, and kind v1.35 shows a terminated ``Error`` with exit code 137 and
+    never enters ``CrashLoopBackOff``. Only those signatures count as a resource-driven
+    failure; other non-zero exits (application errors, SIGTERM) are not. Exit code 137 is
+    SIGKILL, which the kernel OOM killer sends; it is used as the OOM signature because the
+    runtime does not always set the ``OOMKilled`` reason. A restarted container keeps its last
+    OOM kill in ``lastState``, so that counts once it has restarted at least twice.
+
+    ``since`` is the moment the test lowered the resources. When given, a kill only counts
+    if it finished at or after that moment, so an earlier kill cannot satisfy the wait, and
+    ``CrashLoopBackOff`` only counts when the kill that caused it does.
+    """
+    state = status.state
+    last = status.last_state.terminated if status.last_state is not None else None
+    if state is not None:
+        if state.waiting is not None and state.waiting.reason == "CrashLoopBackOff":
+            if since is None or (last is not None and _is_oom_kill(last, since)):
+                return "CrashLoopBackOff"
+        if state.terminated is not None and _is_oom_kill(state.terminated, since):
+            return _oom_label(state.terminated)
+    if last is not None and (status.restart_count or 0) >= 2 and _is_oom_kill(last, since):
+        return _oom_label(last)
+    return None
+
+
+OOM_EXIT_CODE = 137
+
+
+def _is_oom_kill(terminated, since: datetime | None) -> bool:
+    if terminated.reason != "OOMKilled" and terminated.exit_code != OOM_EXIT_CODE:
+        return False
+    return since is None or (terminated.finished_at is not None and terminated.finished_at >= since)
+
+
+def _oom_label(terminated) -> str:
+    return "OOMKilled" if terminated.reason == "OOMKilled" else "Error"
+
+
+def deployment_pods(k8s_clients, namespace: str, deployment: str) -> list:
+    """Return the live pods of the current ``deployment``.
+
+    Pods are matched through the Deployment's UID, so pods of an earlier Deployment that
+    reused the name, and pods already terminating, are left out.
+    """
+    uid = k8s_clients.apps.read_namespaced_deployment(deployment, namespace).metadata.uid
+    replica_sets = {
+        rs.metadata.uid
+        for rs in k8s_clients.apps.list_namespaced_replica_set(namespace).items
+        if any(ref.uid == uid for ref in rs.metadata.owner_references or [])
+    }
+    return [
+        pod
+        for pod in k8s_clients.core.list_namespaced_pod(namespace).items
+        if pod.metadata.deletion_timestamp is None
+        and any(ref.uid in replica_sets for ref in pod.metadata.owner_references or [])
+    ]
+
+
+def deployment_container_failure_reason(
+    k8s_clients, namespace: str, deployment: str, container: str = "app", since: datetime | None = None
+) -> str | None:
+    """Return the first failure label across the live pods of ``deployment``."""
+    for pod in deployment_pods(k8s_clients, namespace, deployment):
+        for status in pod.status.container_statuses or []:
+            if status.name != container:
+                continue
+            reason = container_failure_reason(status, since)
+            if reason is not None:
+                return reason
+    return None
+
+
 def find_recommendation_annotation_key(
     annotations: dict[str, str] | None,
     fixed_key: str,

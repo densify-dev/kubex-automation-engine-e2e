@@ -421,10 +421,14 @@ class TestKubexMock:
     ):
         strategy = automation_strategy_manifest(self.STRATEGY_NAME, "default")
         strategy["spec"]["enablement"]["overrideScheduler"] = "kai"
-        # GPU requests default to setFromUnspecified: false (unlike CPU/memory, which
-        # default to true), so this must be opted in explicitly for the controller to
-        # set a fractional GPU request on a pod that doesn't request GPU at all yet.
-        strategy["spec"]["enablement"]["gpu"] = {"requests": {"setFromUnspecified": True}}
+        # GPU requests and limits default to setFromUnspecified: false (unlike CPU/memory,
+        # which default to true) and are opted in independently, so both must be enabled
+        # for the controller to set a fractional GPU request/limit pair on a pod that
+        # doesn't request GPU at all yet.
+        strategy["spec"]["enablement"]["gpu"] = {
+            "requests": {"setFromUnspecified": True},
+            "limits": {"setFromUnspecified": True},
+        }
 
         k8s_clients.custom.create_namespaced_custom_object(
             GROUP,
@@ -454,13 +458,16 @@ class TestKubexMock:
         )
 
         def pod_fraction_applied():
+            # KAI expresses the fractional pair as annotations, not as an nvidia.com/gpu quantity:
+            # gpu-fraction is the request and gpu-fraction.limit the limit.
             pod = get_deployment_pod(k8s_clients.core, "default", self.GPU_DEPLOYMENT)
-            return (pod.metadata.annotations or {}).get("gpu-fraction") == "0.25"
+            annotations = pod.metadata.annotations or {}
+            return annotations.get("gpu-fraction") == "0.25" and annotations.get("gpu-fraction.limit") == "0.25"
 
         wait_for(
             pod_fraction_applied,
             timeout=180,
-            message="gpu kubex mock pod fractional mutation",
+            message="gpu kubex mock pod fractional request and limit mutation",
         )
 
         captured = {"payload": None}
@@ -491,6 +498,9 @@ class TestKubexMock:
         mutation = captured["payload"]
         assert mutation is not None
         assert mutation["policyName"] == f"ProactivePolicy/{self.POLICY_NAME}"
+        # The limit half of the pair: a regression that applies only the request leaves it out.
+        gpu_limit = mutation["mutations"]["gpu"].get("limit")
+        assert gpu_limit is not None and "original" not in gpu_limit and gpu_limit.get("new") == 0.25
 
     @pytest.mark.timeout(300)
     def test_mock_receives_automation_state(self, k8s_clients, kube_context, controller_namespace):

@@ -290,6 +290,7 @@ e2e-testing/
 - Tests can use `supports_in_place_resize` as a coarse version check, but behavior-sensitive tests should gate on the live `actual_in_place_resize_support` probe fixture.
 - Test workloads are created in `--test-namespace` and cleaned up after each test class via `autouse` fixtures.
 - Recommendation-dependent tests should run with recommendations available, either by passing `--recommendations-file` or by generating recommendation input as part of bootstrap.
+- The DeploymentConfig recommendation test requires an OpenShift context and a mutable recommendation fixture ConfigMap in the controller namespace (`kubex-stub-fixtures` with `--deploy-kubex-stub`, or `recommendations` with `--recommendations-file`). It adds a per-run recommendation for a uniquely named workload in `--test-namespace` and removes only that record during cleanup.
 - `run-full-suite.sh` defaults `RECOMMENDATIONS_FILE` to `examples/recommendations.json`; set it to another path or to an empty string if you want to disable local recommendation injection.
 - The `TestWebhookAnnotations.test_webhook_probe_annotation_handled` test polls `GlobalConfiguration.status.conditions` and may take up to 120 s on a cold cluster.
 - `ClusterAutomationStrategy` and `ClusterStaticPolicy` resources created during tests are deleted in teardown; if a test is interrupted run `kubectl delete clusterautomationstrategies,clusterstaticpolicies -l app.kubernetes.io/managed-by=e2e` as a manual cleanup.
