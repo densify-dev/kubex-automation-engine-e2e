@@ -716,6 +716,15 @@ class TestRollbackBehavior:
 
         wait_for(monitoring_restarted, timeout=180, message="same fingerprint monitoring restart")
 
+    @staticmethod
+    def _assert_failure_message_names_reason(state: dict) -> None:
+        if state["failureReason"] == "adoptionThresholdNotMet":
+            return
+        # A pod failing now is reported with the container reason (OOMKilled); one that
+        # reached the failure limit during the window, with the failure reason (oomKilled).
+        failure_message = state["failureMessage"].lower()
+        assert any(reason in failure_message for reason in {"oomkilled", "crashloopbackoff"})
+
     def _trigger_organic_failure(self, k8s_clients, *, max_attempts: int) -> dict | None:
         self._patch_rollback_policy_backoff(k8s_clients, time_period="10s", max_attempts=max_attempts)
 
@@ -730,11 +739,7 @@ class TestRollbackBehavior:
             "crashLoopBackOff",
             "adoptionThresholdNotMet",
         }
-        if terminal_state["failureReason"] != "adoptionThresholdNotMet":
-            # A pod failing now is reported with the container reason (OOMKilled); one that
-            # reached the failure limit during the window, with the failure reason (oomKilled).
-            failure_message = terminal_state["failureMessage"].lower()
-            assert any(reason in failure_message for reason in {"oomkilled", "crashloopbackoff"})
+        self._assert_failure_message_names_reason(terminal_state)
 
         self._delete_static_policy(k8s_clients)
 
@@ -790,11 +795,7 @@ class TestRollbackBehavior:
                 "crashLoopBackOff",
                 "adoptionThresholdNotMet",
             }
-            if backed_off["failureReason"] != "adoptionThresholdNotMet":
-                assert any(
-                    reason in backed_off["failureMessage"]
-                    for reason in {"OOMKilled", "CrashLoopBackOff"}
-                )
+            self._assert_failure_message_names_reason(backed_off)
         assert self._rollback_annotations_cleared(k8s_clients)
 
     @pytest.mark.timeout(900)
@@ -810,11 +811,7 @@ class TestRollbackBehavior:
             "crashLoopBackOff",
             "adoptionThresholdNotMet",
         }
-        if failed["failureReason"] != "adoptionThresholdNotMet":
-            assert any(
-                reason in failed["failureMessage"]
-                for reason in {"OOMKilled", "CrashLoopBackOff"}
-            )
+        self._assert_failure_message_names_reason(failed)
         assert self._rollback_annotations_cleared(k8s_clients)
 
     @pytest.mark.timeout(900)

@@ -153,7 +153,6 @@ wait_for_crd_absent() {
 
 cleanup_rightsizing_resources() {
   local namespaced_resources=(
-    automationstrategies
     proactivepolicies
     staticpolicies
     rollbackpolicies
@@ -161,7 +160,6 @@ cleanup_rightsizing_resources() {
     objectpatches
   )
   local cluster_resources=(
-    clusterautomationstrategies
     clusterproactivepolicies
     clusterstaticpolicies
     clusterrollbackpolicies
@@ -180,12 +178,20 @@ cleanup_rightsizing_resources() {
   for resource in "${cluster_resources[@]}"; do
     run_cmd kubectl --context "$KUBE_CONTEXT" delete --ignore-not-found --wait=false --all "$resource"
   done
+  # Strategies are deleted in the loop below, once the policies that name them are gone: the
+  # webhook refuses to delete a strategy that a policy still references.
+  namespaced_resources+=(automationstrategies)
+  cluster_resources+=(clusterautomationstrategies)
 
   local timeout_seconds="${1:-180}"
   local deadline=$((SECONDS + timeout_seconds))
   local remaining
 
   while (( SECONDS < deadline )); do
+    kubectl --context "$KUBE_CONTEXT" delete --ignore-not-found --wait=false --all --all-namespaces \
+      automationstrategies >/dev/null 2>&1 || true
+    kubectl --context "$KUBE_CONTEXT" delete --ignore-not-found --wait=false --all \
+      clusterautomationstrategies >/dev/null 2>&1 || true
     remaining=""
     for resource in "${namespaced_resources[@]}"; do
       if [[ -n "$(kubectl --context "$KUBE_CONTEXT" get "$resource" --all-namespaces -o name 2>/dev/null)" ]]; then
