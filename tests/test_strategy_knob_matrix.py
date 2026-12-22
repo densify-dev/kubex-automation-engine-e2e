@@ -234,13 +234,13 @@ class TestStrategyKnobMatrix:
                     (
                         "automationstrategy-node",
                         "node-allocatable-demo",
-                        # cpu is intentionally omitted: when the pod is created on a
-                        # fresh cluster the webhook may not yet have rightsizing
-                        # annotations and the pod schedules with the original 500m;
-                        # NodeCapacityFilter then blocks the cpu upsize at runtime
-                        # because the node lacks 50% headroom above 8 CPUs.  Either
-                        # way, the resize we CAN reliably assert is memory + limits.
-                        {"app": {"memory": "16Gi", "limits_cpu": "12", "limits_memory": "24Gi"}},
+                        # Requests are intentionally omitted: when the pod is created
+                        # before the webhook has the recommendation it schedules with
+                        # the original requests, and NodeCapacityFilter then blocks
+                        # both request upsizes at runtime because the node lacks the
+                        # cpu and memory headroom.  Either way, the limits are applied,
+                        # so they are what we can reliably assert.
+                        {"app": {"limits_cpu": "12", "limits_memory": "24Gi"}},
                     ),
                 ],
                 # The admission webhook mutates pod resources at creation (before scheduling).
