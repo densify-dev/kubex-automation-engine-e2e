@@ -933,8 +933,14 @@ def _controller_values(config: BootstrapConfig) -> dict:
         }
     if config.deploy_kubex_stub:
         values["gateway"] = {"enabled": False}
+        # With the gateway sidecar off the chart renders an empty GATEWAY_URL and
+        # USE_GATEWAY_API=false, which is file-only standalone mode. The stub serves the
+        # gateway API, so point the controller at it. extraEnv is rendered after the
+        # chart's own entries; the post-renderer keeps the last entry for each name.
         values["controllerManager"]["extraEnv"] = [
             {"name": "AUTOMATION_STATE_INTERVAL", "value": "1m"},
+            {"name": "GATEWAY_URL", "value": f"{kubex_url_scheme}://{kubex_url_host}"},
+            {"name": "USE_GATEWAY_API", "value": "true"},
         ]
     if config.recommendations_file and not config.deploy_kubex_stub:
         values["localRecommendations"] = {
@@ -962,6 +968,20 @@ def _controller_values(config: BootstrapConfig) -> dict:
             }
         }
     return values
+
+
+@contextmanager
+def controller_post_renderer():
+    """Yield an executable that runs helm_post_renderer.py with this interpreter."""
+    script = Path(__file__).resolve().parent / "helm_post_renderer.py"
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as handle:
+        handle.write(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n')
+        path = Path(handle.name)
+    path.chmod(0o700)
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -1000,7 +1020,7 @@ def install_controller(config: BootstrapConfig) -> None:
         "--wait",
     )
     ensure_rightsizing_crds(config)
-    with controller_values_file(config) as values_file:
+    with controller_values_file(config) as values_file, controller_post_renderer() as post_renderer:
         try:
             run(
                 "helm",
@@ -1018,6 +1038,8 @@ def install_controller(config: BootstrapConfig) -> None:
                 "--create-namespace",
                 "-f",
                 str(values_file),
+                "--post-renderer",
+                str(post_renderer),
                 "--wait",
                 "--timeout",
                 "10m0s",
