@@ -6,14 +6,13 @@ import json
 import sys
 import uuid
 from copy import deepcopy
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from kubernetes.client.rest import ApiException
 
-from example_utils import api_group_available
+from example_utils import EXAMPLES_ROOT, api_group_available
 from helpers import (
     GROUP,
     VERSION,
@@ -34,8 +33,7 @@ def _unique_name(prefix: str) -> str:
 
 
 def _deployment_config_recommendation(name: str, namespace: str) -> dict:
-    fixture_path = Path(__file__).resolve().parents[3] / "examples" / RECOMMENDATIONS_KEY
-    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    fixture = json.loads((EXAMPLES_ROOT / RECOMMENDATIONS_KEY).read_text(encoding="utf-8"))
     template = next(
         item
         for item in fixture["results"]

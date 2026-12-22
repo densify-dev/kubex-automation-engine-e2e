@@ -731,10 +731,10 @@ class TestRollbackBehavior:
             "adoptionThresholdNotMet",
         }
         if terminal_state["failureReason"] != "adoptionThresholdNotMet":
-            assert any(
-                reason in terminal_state["failureMessage"]
-                for reason in {"OOMKilled", "CrashLoopBackOff"}
-            )
+            # A pod failing now is reported with the container reason (OOMKilled); one that
+            # reached the failure limit during the window, with the failure reason (oomKilled).
+            failure_message = terminal_state["failureMessage"].lower()
+            assert any(reason in failure_message for reason in {"oomkilled", "crashloopbackoff"})
 
         self._delete_static_policy(k8s_clients)
 
