@@ -156,42 +156,7 @@ class TestRollbackBehavior:
             ),
         )
 
-        create_deployment(
-            k8s_clients.apps,
-            self.NAMESPACE,
-            self.DEPLOYMENT,
-            cpu_request=self.ORIGINAL_RESOURCES["requests"]["cpu"],
-            mem_request=self.ORIGINAL_RESOURCES["requests"]["memory"],
-            cpu_limit=self.ORIGINAL_RESOURCES["limits"]["cpu"],
-            mem_limit=self.ORIGINAL_RESOURCES["limits"]["memory"],
-            image="python:3.12-alpine",
-            command=["python", "-c"],
-            args=[
-                "import time\n"
-                "import os\n"
-                "try:\n"
-                "    os.unlink('/tmp/ready')\n"
-                "except FileNotFoundError:\n"
-                "    pass\n"
-                "chunks = []\n"
-                "while len(chunks) < 220:\n"
-                "    chunks.append(bytearray(1024 * 1024))\n"
-                "    time.sleep(0.02)\n"
-                "open('/tmp/ready', 'w').close()\n"
-                "time.sleep(3600)\n",
-            ],
-            readiness_probe=client.V1Probe(
-                _exec=client.V1ExecAction(command=["test", "-f", "/tmp/ready"]),
-                period_seconds=2,
-                failure_threshold=1,
-            ),
-            resize_policy=(
-                [client.V1ContainerResizePolicy(resource_name="memory", restart_policy="RestartContainer")]
-                if self.resize_mode == "in-place"
-                else None
-            ),
-        )
-
+        self._create_deployment(k8s_clients, self.ORIGINAL_RESOURCES)
         k8s_clients.custom.create_namespaced_custom_object(
             GROUP,
             VERSION,
@@ -239,6 +204,44 @@ class TestRollbackBehavior:
                 timeout=120,
                 message=f"namespace {self.NAMESPACE} deletion",
             )
+
+    def _create_deployment(self, k8s_clients, resources: dict[str, dict[str, str]]) -> None:
+        """Create the workload: it becomes Ready once it holds about 220 MiB, so a lower memory limit OOM-kills it."""
+        create_deployment(
+            k8s_clients.apps,
+            self.NAMESPACE,
+            self.DEPLOYMENT,
+            cpu_request=resources.get("requests", {}).get("cpu"),
+            mem_request=resources.get("requests", {}).get("memory"),
+            cpu_limit=resources.get("limits", {}).get("cpu"),
+            mem_limit=resources.get("limits", {}).get("memory"),
+            image="python:3.12-alpine",
+            command=["python", "-c"],
+            args=[
+                "import time\n"
+                "import os\n"
+                "try:\n"
+                "    os.unlink('/tmp/ready')\n"
+                "except FileNotFoundError:\n"
+                "    pass\n"
+                "chunks = []\n"
+                "while len(chunks) < 220:\n"
+                "    chunks.append(bytearray(1024 * 1024))\n"
+                "    time.sleep(0.02)\n"
+                "open('/tmp/ready', 'w').close()\n"
+                "time.sleep(3600)\n",
+            ],
+            readiness_probe=client.V1Probe(
+                _exec=client.V1ExecAction(command=["test", "-f", "/tmp/ready"]),
+                period_seconds=2,
+                failure_threshold=1,
+            ),
+            resize_policy=(
+                [client.V1ContainerResizePolicy(resource_name="memory", restart_policy="RestartContainer")]
+                if self.resize_mode == "in-place"
+                else None
+            ),
+        )
 
     def _deployment(self, k8s_clients):
         return get_deployment(k8s_clients.apps, self.NAMESPACE, self.DEPLOYMENT)
@@ -716,15 +719,6 @@ class TestRollbackBehavior:
 
         wait_for(monitoring_restarted, timeout=180, message="same fingerprint monitoring restart")
 
-    @staticmethod
-    def _assert_failure_message_names_reason(state: dict) -> None:
-        if state["failureReason"] == "adoptionThresholdNotMet":
-            return
-        # A pod failing now is reported with the container reason (OOMKilled); one that
-        # reached the failure limit during the window, with the failure reason (oomKilled).
-        failure_message = state["failureMessage"].lower()
-        assert any(reason in failure_message for reason in {"oomkilled", "crashloopbackoff"})
-
     def _trigger_organic_failure(self, k8s_clients, *, max_attempts: int) -> dict | None:
         self._patch_rollback_policy_backoff(k8s_clients, time_period="10s", max_attempts=max_attempts)
 
@@ -739,7 +733,8 @@ class TestRollbackBehavior:
             "crashLoopBackOff",
             "adoptionThresholdNotMet",
         }
-        self._assert_failure_message_names_reason(terminal_state)
+        if terminal_state["failureReason"] != "adoptionThresholdNotMet":
+            assert self._names_container_failure(terminal_state["failureMessage"])
 
         self._delete_static_policy(k8s_clients)
 
@@ -761,6 +756,16 @@ class TestRollbackBehavior:
 
         wait_for(backoff_completed, timeout=600, message="rollback backoff completion")
         return completed["value"]
+
+    @staticmethod
+    def _names_container_failure(message: str) -> bool:
+        """Report whether a failure message names an OOM kill or a crash loop.
+
+        A failure seen on the pod names it as "OOMKilled" or "CrashLoopBackOff"; one counted during
+        the monitoring window names it as "oomKilled" or "crashLoopBackOff". Which one a run gets
+        depends on timing, so the check ignores case.
+        """
+        return any(reason in message.lower() for reason in ("oomkilled", "crashloopbackoff"))
 
     def _deployment_failure_reason(self, k8s_clients) -> str | None:
         return deployment_container_failure_reason(k8s_clients, self.NAMESPACE, self.DEPLOYMENT, since=self._failure_since)
@@ -795,7 +800,8 @@ class TestRollbackBehavior:
                 "crashLoopBackOff",
                 "adoptionThresholdNotMet",
             }
-            self._assert_failure_message_names_reason(backed_off)
+            if backed_off["failureReason"] != "adoptionThresholdNotMet":
+                assert self._names_container_failure(backed_off["failureMessage"])
         assert self._rollback_annotations_cleared(k8s_clients)
 
     @pytest.mark.timeout(900)
@@ -811,7 +817,8 @@ class TestRollbackBehavior:
             "crashLoopBackOff",
             "adoptionThresholdNotMet",
         }
-        self._assert_failure_message_names_reason(failed)
+        if failed["failureReason"] != "adoptionThresholdNotMet":
+            assert self._names_container_failure(failed["failureMessage"])
         assert self._rollback_annotations_cleared(k8s_clients)
 
     @pytest.mark.timeout(900)
@@ -1375,3 +1382,437 @@ class TestRollbackBehavior:
             "rollback must reach its target with a single recreation, not loop"
         )
         assert not self._event_seen(k8s_clients, "RollbackRecreationLimitReached")
+
+    MANIFEST_WITHOUT_LIMITS = {"requests": {"cpu": "100m", "memory": "256Mi"}}
+    # The workload holds about 220 MiB, so the added 192Mi limit OOM-kills it.
+    LIMIT_ADDING_RESOURCES = {
+        "requests": {"cpu": "100m", "memory": "128Mi"},
+        "limits": {"memory": "192Mi"},
+    }
+
+    def _ready_pod_with_resources(self, k8s_clients, resources: dict, excluded_uids: set[str]):
+        """Return a Ready pod whose requests and limits are exactly the given ones, or None."""
+        for pod in deployment_pods(k8s_clients, self.NAMESPACE, self.DEPLOYMENT):
+            if (
+                pod.metadata.deletion_timestamp is not None
+                or str(pod.metadata.uid) in excluded_uids
+                or not pod_is_ready(pod)
+            ):
+                continue
+            live = get_pod_resources(k8s_clients.core, self.NAMESPACE, pod.metadata.name)["app"]
+            if live == {"requests": resources.get("requests", {}), "limits": resources.get("limits", {})}:
+                return pod
+        return None
+
+    @pytest.mark.timeout(900)
+    def test_rollback_to_manifest_removes_limit_the_manifest_leaves_unset(self, k8s_clients):
+        """A rollback to the manifest must take away a limit the manifest never set."""
+        self._assert_rollback_removes_added_limit(k8s_clients, "manifest")
+
+    @pytest.mark.timeout(900)
+    def test_first_recommendation_rolls_back_to_manifest_under_last_successful(self, k8s_clients):
+        """With no successful window yet, the last successful state is the manifest.
+
+        The failing recommendation is the workload's first, so nothing has been proven good. The
+        rollback must not restore the recommendation itself: it restores the manifest's request
+        and takes the added limit away.
+        """
+        self._assert_rollback_removes_added_limit(k8s_clients, "lastSuccessful")
+
+    def _start_workload_without_limits(
+        self,
+        k8s_clients,
+        rollback_target: str,
+        *,
+        monitoring_period: str = "90s",
+        before_workload=None,
+        manifest_ready=None,
+    ) -> None:
+        """Replace the fixture's workload with one whose manifest sets requests and no limits.
+
+        before_workload runs before the workload is created, for namespace objects its pods must be
+        admitted under. manifest_ready replaces the wait for a Ready pod that runs the bare manifest.
+        """
+        self._patch_rollback_policy_target(k8s_clients, rollback_target)
+        self._delete_static_policy(k8s_clients)
+        delete_deployment(k8s_clients.apps, self.NAMESPACE, self.DEPLOYMENT)
+        wait_for(
+            lambda: not k8s_clients.core.list_namespaced_pod(
+                self.NAMESPACE, label_selector=f"app={self.DEPLOYMENT}"
+            ).items,
+            timeout=120,
+            message="pods of the fixture workload removed",
+        )
+        k8s_clients.custom.patch_namespaced_custom_object(
+            GROUP,
+            VERSION,
+            self.NAMESPACE,
+            "automationstrategies",
+            self.STRATEGY_NAME,
+            {"spec": {"enablement": {"memory": {"limits": {"setFromUnspecified": True}}}}},
+        )
+        self._patch_rollback_policy_monitoring_period(k8s_clients, monitoring_period)
+        # Long backoff: the owner stays in backingOff, with its rollback target, for later checks.
+        self._patch_rollback_policy_backoff(k8s_clients, time_period="30m", max_attempts=3)
+        if before_workload is not None:
+            before_workload()
+        self._create_deployment(k8s_clients, self.MANIFEST_WITHOUT_LIMITS)
+        if manifest_ready is None:
+            manifest = self.MANIFEST_WITHOUT_LIMITS
+
+            def manifest_ready():
+                return self._ready_pod_with_resources(k8s_clients, manifest, set()) is not None
+
+        wait_for(manifest_ready, timeout=240, message="Ready pod running the manifest")
+
+    def _create_static_policy(self, k8s_clients, resources: dict) -> None:
+        self._record_resource_change()
+        k8s_clients.custom.create_namespaced_custom_object(
+            GROUP,
+            VERSION,
+            self.NAMESPACE,
+            "staticpolicies",
+            static_policy_manifest(
+                self.STATIC_POLICY_NAME,
+                self.NAMESPACE,
+                self.STRATEGY_NAME,
+                label_selector_app=self.DEPLOYMENT,
+                cpu_request=resources["requests"]["cpu"],
+                mem_request=resources["requests"]["memory"],
+                mem_limit=resources["limits"]["memory"],
+            ),
+        )
+
+    def _collect_limited_pods(self, k8s_clients, limited_uids: set[str]) -> None:
+        """Add to limited_uids the pods that run the memory limit of LIMIT_ADDING_RESOURCES."""
+        for pod in deployment_pods(k8s_clients, self.NAMESPACE, self.DEPLOYMENT):
+            live = get_pod_resources(k8s_clients.core, self.NAMESPACE, pod.metadata.name)["app"]
+            if live["limits"] == self.LIMIT_ADDING_RESOURCES["limits"]:
+                limited_uids.add(str(pod.metadata.uid))
+
+    def _add_failing_limit(self, k8s_clients) -> set[str]:
+        """Add the policy whose memory limit OOM-kills the workload; return the pods that got it."""
+        self._create_static_policy(k8s_clients, self.LIMIT_ADDING_RESOURCES)
+        limited_uids: set[str] = set()
+
+        def limit_added():
+            self._collect_limited_pods(k8s_clients, limited_uids)
+            return bool(limited_uids)
+
+        wait_for(limit_added, timeout=300, message="pod running the added memory limit")
+        return limited_uids
+
+    def _rollback_targets(self, k8s_clients) -> tuple[dict, dict]:
+        annotations = self._deployment(k8s_clients).metadata.annotations or {}
+        return (
+            json.loads(annotations[self.ROLLBACK_REQUESTS_ANNOTATION]),
+            json.loads(annotations[self.ROLLBACK_LIMITS_ANNOTATION]),
+        )
+
+    def _namespace_event_seen(self, k8s_clients, reason: str) -> str | None:
+        for event in k8s_clients.core.list_namespaced_event(self.NAMESPACE).items:
+            if event.reason == reason:
+                return event.message or reason
+        return None
+
+    def _assert_rollback_removes_added_limit(self, k8s_clients, rollback_target: str) -> None:
+        """Roll back a limit that a policy added to a workload whose manifest has none.
+
+        The manifest sets requests and no limits. A policy adds a memory limit that OOM-kills the
+        workload. The rollback restores the request and names the limit as unset: the pod that got
+        the limit is recreated without it, and while the rollback is in force neither admission nor
+        an in-place resize adds it back.
+        """
+        self._start_workload_without_limits(k8s_clients, rollback_target)
+        manifest = self.MANIFEST_WITHOUT_LIMITS
+        limited_uids = self._add_failing_limit(k8s_clients)
+
+        def limit_added():
+            self._collect_limited_pods(k8s_clients, limited_uids)
+            return bool(limited_uids)
+
+        state = self._wait_for_state_modes(k8s_clients, {"rollingBack", "backingOff"}, timeout=300)
+        assert state["failureReason"] in {"oomKilled", "crashLoopBackOff", "adoptionThresholdNotMet"}
+
+        # The rollback target restores the request and names the limits the manifest leaves unset.
+        annotations = self._deployment(k8s_clients).metadata.annotations or {}
+        requests_target = json.loads(annotations[self.ROLLBACK_REQUESTS_ANNOTATION])
+        assert requests_target["containers"]["app"] == manifest["requests"]
+        limits_target = json.loads(annotations[self.ROLLBACK_LIMITS_ANNOTATION])
+        assert not limits_target.get("containers")
+        # Only the limit a policy sets is named; nothing sets a CPU limit here.
+        assert limits_target["unset"] == {"app": ["memory"]}
+        assert "unset" not in requests_target
+
+        # The pod that got the limit is replaced by one that runs the manifest: no limit at all.
+        restored_box = {"value": None}
+
+        def restored():
+            limit_added()
+            restored_box["value"] = self._ready_pod_with_resources(k8s_clients, manifest, limited_uids)
+            return restored_box["value"] is not None
+
+        wait_for(restored, timeout=300, message="Ready replacement pod without the memory limit")
+        self._wait_for_state_mode(k8s_clients, "backingOff", timeout=180)
+        assert not self._event_seen(k8s_clients, "RollbackRecreationLimitReached")
+
+        # The policy that adds the limit is still there. While the rollback target is in force a
+        # new pod is admitted without the limit, and no resize adds it to a running one.
+        replacement = self._replace_pod(k8s_clients)
+        live = get_pod_resources(k8s_clients.core, self.NAMESPACE, replacement.metadata.name)["app"]
+        assert live == {"requests": manifest["requests"], "limits": {}}
+        time.sleep(30)
+        assert self._rollback_state(k8s_clients)["mode"] == "backingOff"
+        assert self._ready_pod_with_resources(k8s_clients, manifest, set()) is not None, (
+            "the memory limit came back while the rollback target was in force"
+        )
+
+    @pytest.mark.timeout(900)
+    def test_rollback_keeps_limit_a_scoped_quota_requires(self, k8s_clients):
+        """A rollback must not take away a limit that a quota with a scope selector requires.
+
+        The quota covers pods that are not BestEffort and tracks memory limits, so the API server
+        rejects such a pod without one. Removing the limit would evict the pod and leave its
+        replacement rejected. The removal is reported as blocked and the pod stays, with the limit
+        that fails it: under this quota the manifest's own pod could not be created either.
+        """
+        self._start_workload_without_limits(k8s_clients, "manifest")
+        k8s_clients.core.create_namespaced_resource_quota(
+            self.NAMESPACE,
+            client.V1ResourceQuota(
+                metadata=client.V1ObjectMeta(name="memory-limits"),
+                spec=client.V1ResourceQuotaSpec(
+                    hard={"limits.memory": "10Gi"},
+                    scope_selector=client.V1ScopeSelector(
+                        match_expressions=[
+                            client.V1ScopedResourceSelectorRequirement(scope_name="NotBestEffort", operator="Exists")
+                        ]
+                    ),
+                ),
+            ),
+        )
+        limited_uids = self._add_failing_limit(k8s_clients)
+        self._wait_for_state_modes(k8s_clients, {"rollingBack", "backingOff"}, timeout=300)
+        _, limits_target = self._rollback_targets(k8s_clients)
+        assert limits_target["unset"] == {"app": ["memory"]}
+
+        wait_for(
+            lambda: self._event_seen(k8s_clients, "RollbackTargetBlocked"),
+            timeout=300,
+            message="RollbackTargetBlocked event for the limit the quota requires",
+        )
+        # No pod loses the limit, and no replacement is rejected for lacking it.
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            rejected = self._namespace_event_seen(k8s_clients, "FailedCreate")
+            assert rejected is None, f"a replacement pod was rejected: {rejected}"
+            pods = [
+                pod
+                for pod in deployment_pods(k8s_clients, self.NAMESPACE, self.DEPLOYMENT)
+                if pod.metadata.deletion_timestamp is None
+            ]
+            assert pods, "the workload has no pod left"
+            for pod in pods:
+                live = get_pod_resources(k8s_clients.core, self.NAMESPACE, pod.metadata.name)["app"]
+                assert "memory" in live["limits"], f"pod {pod.metadata.name} lost the memory limit: {live}"
+            time.sleep(5)
+        assert limited_uids
+
+    # Healthy values that differ from the manifest, so applying them seeds monitoring.
+    HEALTHY_LIMIT_RESOURCES = {
+        "requests": {"cpu": "100m", "memory": "300Mi"},
+        "limits": {"memory": "640Mi"},
+    }
+    CHANGED_MANIFEST = {"requests": {"cpu": "100m", "memory": "320Mi"}, "limits": {"memory": "1Gi"}}
+
+    @pytest.mark.timeout(1200)
+    def test_first_baseline_follows_manifest_changed_before_a_successful_window(self, k8s_clients):
+        """Until a window succeeds, a lastSuccessful rollback restores the manifest as it is now.
+
+        Monitoring is seeded with the manifest as the baseline. The manifest is then changed, and a
+        later recommendation fails before any window has succeeded. The rollback must restore the
+        changed manifest, not the copy saved at the seed, and must not unset the limit it now sets.
+        """
+        # A window long enough that none succeeds during the test.
+        self._start_workload_without_limits(k8s_clients, "lastSuccessful", monitoring_period="20m")
+        self._create_static_policy(k8s_clients, self.HEALTHY_LIMIT_RESOURCES)
+        healthy = self.HEALTHY_LIMIT_RESOURCES
+        wait_for(
+            lambda: self._ready_pod_with_resources(k8s_clients, healthy, set()) is not None,
+            timeout=300,
+            message="Ready pod running the healthy recommendation",
+        )
+        state = self._wait_for_state_modes(k8s_clients, {"idle", "monitoring"}, timeout=180)
+        baseline = state["lastSuccessfulState"]
+        assert baseline["containers"]["app"]["requests"] == self.MANIFEST_WITHOUT_LIMITS["requests"]
+        assert not baseline["containers"]["app"].get("limits")
+        assert baseline.get("fromManifest") is True
+
+        # The user changes the manifest; its pods still get the healthy recommendation.
+        seeded_uids = {str(pod.metadata.uid) for pod in deployment_pods(k8s_clients, self.NAMESPACE, self.DEPLOYMENT)}
+        k8s_clients.apps.patch_namespaced_deployment(
+            self.DEPLOYMENT,
+            self.NAMESPACE,
+            {"spec": {"template": {"spec": {"containers": [{"name": "app", "resources": self.CHANGED_MANIFEST}]}}}},
+        )
+        wait_for(
+            lambda: self._ready_pod_with_resources(k8s_clients, healthy, seeded_uids) is not None,
+            timeout=300,
+            message="Ready pod from the changed manifest running the healthy recommendation",
+        )
+
+        # The window of the healthy recommendation keeps its length; the next one gets a short one.
+        self._patch_rollback_policy_monitoring_period(k8s_clients, "90s")
+        time.sleep(10)
+        state = self._rollback_state(k8s_clients)
+        assert state["mode"] in {"idle", "monitoring"}, state
+        assert state["lastSuccessfulState"].get("fromManifest") is True
+
+        # The next recommendation OOM-kills the workload before any window has succeeded.
+        self._patch_static_policy_resources(k8s_clients, self.LIMIT_ADDING_RESOURCES)
+        limited_uids: set[str] = set()
+
+        def limit_applied():
+            self._collect_limited_pods(k8s_clients, limited_uids)
+            return bool(limited_uids)
+
+        wait_for(limit_applied, timeout=300, message="pod running the failing memory limit")
+        self._wait_for_state_modes(k8s_clients, {"rollingBack", "backingOff"}, timeout=300)
+
+        requests_target, limits_target = self._rollback_targets(k8s_clients)
+        assert requests_target["containers"]["app"] == self.CHANGED_MANIFEST["requests"]
+        assert limits_target["containers"]["app"] == self.CHANGED_MANIFEST["limits"]
+        assert "unset" not in limits_target and "unset" not in requests_target
+
+        changed = self.CHANGED_MANIFEST
+        wait_for(
+            lambda: self._ready_pod_with_resources(k8s_clients, changed, set()) is not None,
+            timeout=300,
+            message="Ready pod restored to the changed manifest",
+        )
+
+    @pytest.mark.timeout(900)
+    def test_rollback_warns_about_conflicting_limit_range_defaults(self, k8s_clients):
+        """Two LimitRanges that default the same resource differently leave the manifest ambiguous.
+
+        Kubernetes does not define which default a new pod gets. The rollback uses the first by
+        name and says so with a warning event.
+        """
+        manifest = self.MANIFEST_WITHOUT_LIMITS
+
+        def create_limit_ranges():
+            for name, memory in (("a-defaults", "512Mi"), ("b-defaults", "1Gi")):
+                k8s_clients.core.create_namespaced_limit_range(
+                    self.NAMESPACE,
+                    client.V1LimitRange(
+                        metadata=client.V1ObjectMeta(name=name),
+                        spec=client.V1LimitRangeSpec(
+                            limits=[client.V1LimitRangeItem(type="Container", default={"memory": memory})]
+                        ),
+                    ),
+                )
+
+        def ready_with_a_default():
+            return any(
+                self._ready_pod_with_resources(
+                    k8s_clients, {"requests": manifest["requests"], "limits": {"memory": memory}}, set()
+                )
+                is not None
+                for memory in ("512Mi", "1Gi")
+            )
+
+        self._start_workload_without_limits(
+            k8s_clients, "manifest", before_workload=create_limit_ranges, manifest_ready=ready_with_a_default
+        )
+        self._add_failing_limit(k8s_clients)
+        self._wait_for_state_modes(k8s_clients, {"rollingBack", "backingOff"}, timeout=300)
+
+        requests_target, limits_target = self._rollback_targets(k8s_clients)
+        assert requests_target["containers"]["app"] == manifest["requests"]
+        assert limits_target["containers"]["app"] == {"memory": "512Mi"}
+        assert "unset" not in limits_target
+        assert self._event_seen(k8s_clients, "RollbackSourceAmbiguous", "a-defaults and b-defaults")
+
+        restored = {"requests": manifest["requests"], "limits": {"memory": "512Mi"}}
+        wait_for(
+            lambda: self._ready_pod_with_resources(k8s_clients, restored, set()) is not None,
+            timeout=300,
+            message="Ready pod restored to the first LimitRange default",
+        )
+
+    # Healthy values, with a CPU limit the default strategy does not set on a pod that has none.
+    PARTLY_APPLIED_RESOURCES = {
+        "requests": {"cpu": "150m", "memory": "320Mi"},
+        "limits": {"cpu": "400m", "memory": "640Mi"},
+    }
+
+    @pytest.mark.timeout(900)
+    def test_rollback_monitoring_starts_for_partly_applied_recommendation(self, k8s_clients):
+        """Rollback monitoring must start when the strategy applies only part of a recommendation.
+
+        The manifest sets no limits. The policy recommends a CPU and a memory limit; the strategy
+        sets the memory limit and, by default, not the CPU limit. The pod then never equals the
+        whole recommendation, and it must still be monitored.
+        """
+        self._delete_static_policy(k8s_clients)
+        delete_deployment(k8s_clients.apps, self.NAMESPACE, self.DEPLOYMENT)
+        wait_for(
+            lambda: not k8s_clients.core.list_namespaced_pod(
+                self.NAMESPACE, label_selector=f"app={self.DEPLOYMENT}"
+            ).items,
+            timeout=120,
+            message="pods of the fixture workload removed",
+        )
+        k8s_clients.custom.patch_namespaced_custom_object(
+            GROUP,
+            VERSION,
+            self.NAMESPACE,
+            "automationstrategies",
+            self.STRATEGY_NAME,
+            {
+                "spec": {
+                    "enablement": {
+                        "cpu": {"limits": {"setFromUnspecified": False}},
+                        "memory": {"limits": {"setFromUnspecified": True}},
+                    }
+                }
+            },
+        )
+        self._create_deployment(k8s_clients, self.MANIFEST_WITHOUT_LIMITS)
+        manifest = self.MANIFEST_WITHOUT_LIMITS
+        wait_for(
+            lambda: self._ready_pod_with_resources(k8s_clients, manifest, set()) is not None,
+            timeout=240,
+            message="Ready pod running the manifest without limits",
+        )
+
+        recommended = self.PARTLY_APPLIED_RESOURCES
+        self._record_resource_change()
+        k8s_clients.custom.create_namespaced_custom_object(
+            GROUP,
+            VERSION,
+            self.NAMESPACE,
+            "staticpolicies",
+            static_policy_manifest(
+                self.STATIC_POLICY_NAME,
+                self.NAMESPACE,
+                self.STRATEGY_NAME,
+                label_selector_app=self.DEPLOYMENT,
+                cpu_request=recommended["requests"]["cpu"],
+                mem_request=recommended["requests"]["memory"],
+                cpu_limit=recommended["limits"]["cpu"],
+                mem_limit=recommended["limits"]["memory"],
+            ),
+        )
+        # Everything but the CPU limit is applied.
+        applied = {"requests": recommended["requests"], "limits": {"memory": recommended["limits"]["memory"]}}
+        wait_for(
+            lambda: self._ready_pod_with_resources(k8s_clients, applied, set()) is not None,
+            timeout=300,
+            message="Ready pod running the recommendation without the CPU limit",
+        )
+
+        # Without the CPU limit the pod is still monitored, and counted healthy when the window ends.
+        self._wait_for_state_modes(k8s_clients, {"monitoring", "monitoringSucceeded"}, timeout=180)
+        self._wait_for_state_mode(k8s_clients, "monitoringSucceeded", timeout=180)
+        assert self._ready_pod_with_resources(k8s_clients, applied, set()) is not None

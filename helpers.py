@@ -643,10 +643,10 @@ def create_deployment(
     namespace: str,
     name: str,
     replicas: int = 1,
-    cpu_request: str = "100m",
-    mem_request: str = "64Mi",
-    cpu_limit: str = "200m",
-    mem_limit: str = "128Mi",
+    cpu_request: str | None = "100m",
+    mem_request: str | None = "64Mi",
+    cpu_limit: str | None = "200m",
+    mem_limit: str | None = "128Mi",
     image: str = "registry.k8s.io/pause:3.10",
     command: list[str] | None = None,
     args: list[str] | None = None,
@@ -660,7 +660,12 @@ def create_deployment(
     affinity: client.V1Affinity | None = None,
     readiness_probe: client.V1Probe | None = None,
 ) -> client.V1Deployment:
-    """Create a minimal Deployment for testing resource mutation."""
+    """Create a minimal Deployment for testing resource mutation.
+
+    A request or limit passed as None is left out of the manifest.
+    """
+    requests = {key: value for key, value in {"cpu": cpu_request, "memory": mem_request}.items() if value is not None}
+    limits = {key: value for key, value in {"cpu": cpu_limit, "memory": mem_limit}.items() if value is not None}
     app_label = app_label or name
     labels = {"app": app_label}
     if pod_labels:
@@ -686,8 +691,8 @@ def create_deployment(
                             command=command,
                             args=args,
                             resources=client.V1ResourceRequirements(
-                                requests={"cpu": cpu_request, "memory": mem_request},
-                                limits={"cpu": cpu_limit, "memory": mem_limit},
+                                requests=requests or None,
+                                limits=limits or None,
                             ),
                             resize_policy=resize_policy,
                             readiness_probe=readiness_probe,
