@@ -105,7 +105,6 @@ This directory has example bundles:
 23) `ephemeral-storage-eviction.yaml`
     - Sets `ephemeral-storage` request/limit targets on a running Deployment.
     - Storage cannot be changed on a running pod, so the strategy sets `restartStrategy: Evict` and the pod is evicted and recreated with the new storage values.
-    - Requires `EPHEMERAL_STORAGE_AUTOMATION_ENABLED=true` on the controller (`controllerManager.extraEnv`); storage values are ignored without it. Only enable it for Kubex instances on a rapid release.
     - Storage changes are off in a strategy by default, so the strategy sets `upsize`, `downsize`, and `setFromUnspecified` to `true` under `enablement.ephemeralStorage`.
     - Requires `podEviction.enabled: true` in the strategy; without `restartStrategy: Evict` the change waits until the pod is next recreated (for example a rollout, scale-up, or node drain).
 

@@ -61,32 +61,23 @@ spec:
 
 ## Ephemeral Storage
 
-Kubex can right-size container ephemeral-storage requests and limits, the same way it does for CPU and memory. It is off by default, and turning it on takes two steps. Upgrading the chart doesn't change storage on any workload until both are done.
+Kubex can right-size container ephemeral-storage requests and limits, the same way it does for CPU and memory. It is off by default. Upgrading the chart doesn't change storage on any workload until you allow it in a strategy. The one exception is a [rollback](./Rollback-Backoff.md), which can restore the storage the pods last ran with even when storage changes are off in the strategy.
 
-1. Turn it on for the controller in your Helm values. Do this only if your Kubex instance is on a rapid release that supports ephemeral-storage automation. On any other release, leave it off.
+Allow storage changes in each `AutomationStrategy` or `ClusterAutomationStrategy` that should make them. Every storage change is off in a strategy until you set it to `true`:
 
-    ```yaml
-    controllerManager:
-      extraEnv:
-        - name: EPHEMERAL_STORAGE_AUTOMATION_ENABLED
-          value: "true"
-    ```
-
-2. Allow storage changes in each `AutomationStrategy` or `ClusterAutomationStrategy` that should make them. Every storage change is off in a strategy until you set it to `true`:
-
-    ```yaml
-    spec:
-      enablement:
-        ephemeralStorage:
-          requests:
-            upsize: true
-            downsize: true
-            setFromUnspecified: true
-          limits:
-            upsize: true
-            downsize: true
-            setFromUnspecified: true
-    ```
+```yaml
+spec:
+  enablement:
+    ephemeralStorage:
+      requests:
+        upsize: true
+        downsize: true
+        setFromUnspecified: true
+      limits:
+        upsize: true
+        downsize: true
+        setFromUnspecified: true
+```
 
 Strategies created from `policy.policies` in your Helm values can't turn on storage changes. Use an `AutomationStrategy` or `ClusterAutomationStrategy` instead.
 
@@ -107,7 +98,7 @@ spec:
 
 **Limit or turn off storage changes**
 
-Limit storage changes with `floor`, `ceiling`, and per-container overrides under `enablement.ephemeralStorage`. To stop them in one strategy, set its storage fields back to `false` or remove them. To stop them everywhere, remove `EPHEMERAL_STORAGE_AUTOMATION_ENABLED` from your Helm values.
+Limit storage changes with `floor`, `ceiling`, and per-container overrides under `enablement.ephemeralStorage`. To stop them in one strategy, set its storage fields back to `false` or remove them.
 
 See [Automation Strategies](./Automation-Strategies.md) for the full field list.
 
