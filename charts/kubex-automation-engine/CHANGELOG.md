@@ -6,6 +6,9 @@ All notable changes to the Kubex Automation Engine Helm chart will be documented
 
 ## [Unreleased]
 
+### Breaking
+- **[Node allocatable capacity check disabled by default](./BREAKING.md#upgrading-to-1220-or-later-node-allocatable-capacity-check-disabled-by-default)**: `spec.safetyChecks.requireNodeAllocatable` now defaults to `false` on AutomationStrategy and ClusterAutomationStrategy resources, so a new strategy no longer filters request increases that exceed node allocatable capacity. Existing strategies keep the value they have, including the ones this chart creates.
+
 ### Added
 - Support OpenShift DeploymentConfigs as opt-in workload targets for automation policies, including Pod ownership through ReplicationControllers.
 - Optional `spec.failuresDuringMonitoring` on `RollbackPolicy` and `ClusterRollbackPolicy` sets how many failures a pod may show during the monitoring window before it stops counting as healthy. A failure is an OOMKilled termination or a crash of a container seen in `CrashLoopBackOff`. It defaults to `2`, which tolerates one failure; `1` fails a pod on its first.

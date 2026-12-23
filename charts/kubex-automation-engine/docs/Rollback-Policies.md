@@ -254,6 +254,6 @@ filter         │
 ```
 
 **Key distinctions:**
-- **Existing pods**: Node capacity checked before action. Insufficient capacity filters the recommendation—the pod is not deleted. Not a rollback.
+- **Existing pods**: Node capacity is checked before action when the strategy sets `spec.safetyChecks.requireNodeAllocatable: true`. Insufficient capacity then filters the recommendation—the pod is not deleted. Not a rollback.
 - **New pods**: Applied during admission before node assignment, then scheduled by Kubernetes. When a rollback policy matches, the pod goes through the configured monitoring period just like an existing pod; only after that window does the controller declare success or start a rollback based on health and adoption results.
 - **Rollback monitoring requires**: A recommendation was successfully applied AND a matching rollback policy exists.
